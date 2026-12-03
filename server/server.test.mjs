@@ -299,3 +299,26 @@ test('a meeting summary is stored as summary.json, and devices can never replace
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('a write older than the server copy is reported as stale instead of silently dropped', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'screamr-sync-'))
+  const s = await start({ dataDir: dir, token: 't' })
+  const base = `http://127.0.0.1:${s.port}`
+  const auth = { authorization: 'Bearer t' }
+  const post = (records) => fetch(`${base}/records`, { method: 'POST', headers: auth, body: JSON.stringify(records) }).then((r) => r.json())
+  const id = '2026-12-03 11.00.00'
+  try {
+    assert.deepEqual((await post([{ kind: 'meeting', id, body: '{"title.txt":"t1"}', updated: 10 }])).stale, [])
+    // pdi-lab's summary lands while a device is still uploading the files of an edit stamped earlier.
+    assert.equal((await fetch(`${base}/meetings/${encodeURIComponent(id)}/summary`, { method: 'PUT', headers: auth, body: JSON.stringify(summary()) })).status, 200)
+    const late = await post([{ kind: 'meeting', id, body: '{"title.txt":"t2"}', updated: 20 }, { kind: 'meeting', id: 'other', body: '{}', updated: 20 }])
+    assert.deepEqual(late.stale, [{ kind: 'meeting', id }])
+    const record = (await fetch(`${base}/changes?since=0`, { headers: auth }).then((r) => r.json())).records.find((r) => r.id === id)
+    assert.equal(JSON.parse(record.body)['title.txt'], 't1', 'the stale write did not land')
+    // Pushed again with a fresh timestamp, it lands.
+    assert.deepEqual((await post([{ kind: 'meeting', id, body: '{"title.txt":"t2"}', updated: Date.now() / 1000 + 60 }])).stale, [])
+  } finally {
+    await s.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
