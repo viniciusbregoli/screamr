@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { cleanTitle, meetingDate, parseManifest, RETIRED, start, TITLE } from './server.mjs'
+import { cleanSummary, cleanTitle, meetingDate, parseManifest, RETIRED, start, SUMMARY, SUMMARY_MAX_BYTES, TITLE } from './server.mjs'
 
 test('records keep the latest edit, blobs are checked against their hash', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'screamr-sync-'))
@@ -214,6 +214,86 @@ test('a manifest value that is not a hash never reads a file outside the blob di
     await fetch(`${base}/records`, { method: 'POST', headers: auth, body: JSON.stringify([{ kind: 'meeting', id: 'm', body, updated: 1 }]) })
     const { metrics } = await fetch(`${base}/metrics`, { headers: auth }).then((r) => r.json())
     assert.equal(metrics.find((m) => m.meeting === 'm').title, null)
+  } finally {
+    await s.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+const summary = (extra = {}) => ({
+  version: 1, title: 'Checkpoint semanal', about: ['Status do PDI'], decisions: ['Manter a daily'],
+  next_steps: [{ who: 'Marina', what: 'Revisar o rubric', deadline: '2026-12-10' }, { who: null, what: 'Marcar 1:1', deadline: null }],
+  open_questions: [], model: 'claude-sonnet-5-5', generated_at: '2026-12-03T14:00:00.000Z', ...extra,
+})
+
+test('summaries must match the contract and keep only its fields', () => {
+  const ok = cleanSummary(summary({ extra: 'dropped' }))
+  assert.deepEqual(Object.keys(ok), ['version', 'title', 'about', 'decisions', 'next_steps', 'open_questions', 'model', 'generated_at'])
+  assert.equal(cleanSummary(summary({ title: null })).title, null)
+  const bad = [
+    null, [], 'x', summary({ version: 2 }), summary({ title: 3 }), summary({ title: undefined }), summary({ about: 'x' }), summary({ decisions: [1] }),
+    summary({ open_questions: null }), summary({ next_steps: [{ who: 'a' }] }), summary({ next_steps: [{ what: 'a', deadline: 5 }] }),
+    summary({ model: '' }), summary({ model: undefined }), summary({ generated_at: 'yesterday' }),
+  ]
+  for (const s of bad) assert.equal(cleanSummary(s), null, JSON.stringify(s))
+})
+
+test('a meeting summary is stored as summary.json, and devices can never replace it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'screamr-sync-'))
+  const s = await start({ dataDir: dir, token: 't' })
+  const base = `http://127.0.0.1:${s.port}`
+  const auth = { authorization: 'Bearer t' }
+  const put = (id, body, headers = auth) => fetch(`${base}/meetings/${encodeURIComponent(id)}/summary`, { method: 'PUT', headers, body: typeof body === 'string' ? body : JSON.stringify(body) })
+  const post = (records) => fetch(`${base}/records`, { method: 'POST', headers: auth, body: JSON.stringify(records) })
+  const changes = (since = 0) => fetch(`${base}/changes?since=${since}`, { headers: auth }).then((r) => r.json())
+  const manifest = async (id) => JSON.parse((await changes()).records.find((r) => r.id === id).body)
+  const blob = async (hash) => JSON.parse(await (await fetch(`${base}/blobs/${hash}`, { headers: auth })).text())
+  const id = '2026-12-03 10.00.00'
+  try {
+    await post([{ kind: 'meeting', id, body: JSON.stringify({ 'transcript.md': 'tt' }), updated: 1 }])
+    const before = await changes()
+
+    assert.equal((await put(id, summary(), {})).status, 401)
+    assert.equal((await put(id, summary(), { authorization: 'Bearer nope' })).status, 401)
+    const unknown = await put('nope', summary())
+    assert.equal(unknown.status, 404)
+    assert.equal((await unknown.json()).error, 'no such meeting', 'not the generic route 404, so clients can tell the endpoint exists')
+    assert.equal((await put(id, 'not json')).status, 400)
+    assert.equal((await put(id, summary({ version: 2 }))).status, 400)
+    assert.equal((await put(id, summary({ about: ['x'.repeat(SUMMARY_MAX_BYTES)] }))).status, 413)
+    assert.deepEqual((await changes(before.cursor)).records, [], 'rejected writes change nothing')
+
+    const ok = await put(id, summary())
+    assert.equal(ok.status, 200)
+    const v1 = (await ok.json()).hash
+    const after = await changes(before.cursor)
+    assert.deepEqual(after.records.map((r) => r.id), [id], 'devices see it in /changes')
+    const m1 = await manifest(id)
+    assert.equal(m1[SUMMARY], v1)
+    assert.equal(m1['transcript.md'], 'tt', 'other files untouched')
+    assert.deepEqual(await blob(v1), summary())
+
+    // A device that pulled v1 posts its manifest after pdi-lab wrote v2, with a clock far ahead: v2 stays.
+    const v2 = await (await put(id, summary({ decisions: ['Cancelar a daily'] }))).json().then((r) => r.hash)
+    await post([{ kind: 'meeting', id, body: JSON.stringify({ 'transcript.md': 'tt2', [SUMMARY]: v1 }), updated: Date.now() / 1000 + 3600 }])
+    const m2 = await manifest(id)
+    assert.equal(m2['transcript.md'], 'tt2', 'the device change itself lands')
+    assert.equal(m2[SUMMARY], v2)
+    // Nor can one add a summary, or drop it.
+    await post([{ kind: 'meeting', id: 'other', body: JSON.stringify({ [SUMMARY]: v1 }), updated: 1 }])
+    assert.equal((await manifest('other'))[SUMMARY], undefined)
+    await post([{ kind: 'meeting', id, body: JSON.stringify({ 'transcript.md': 'tt2' }), updated: Date.now() / 1000 + 7200 }])
+    assert.equal((await manifest(id))[SUMMARY], v2)
+
+    const { features } = await fetch(`${base}/metrics`, { headers: auth }).then((r) => r.json())
+    assert.ok(features.includes('summary') && features.includes('title'))
+
+    // Deleting the meeting removes the summary with the rest.
+    await post([{ kind: 'meeting', id, body: '{}', updated: Date.now() / 1000 + 9000, deleted: true }])
+    const tomb = (await changes()).records.find((r) => r.id === id)
+    assert.equal(tomb.deleted, true)
+    assert.equal(tomb.body, '{}')
+    assert.equal((await put(id, summary())).status, 404)
   } finally {
     await s.close()
     rmSync(dir, { recursive: true, force: true })
