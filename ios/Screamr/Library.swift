@@ -63,6 +63,8 @@ struct MeetingFolder: Identifiable, Hashable {
     private(set) var transcribing: Set<URL> = []
     var errors: [URL: String] = [:]
     private(set) var syncing = false
+    /// Meetings to skip in one more run, requested while a sync was running (it may have read the files already).
+    @ObservationIgnored private var followUp: Set<String>?
     private(set) var syncStatus = ""
     // Audio stays on the device that recorded it; the iPhone only needs transcripts and labels.
     private let sync = SyncEngine(root: root, stateFile: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -115,16 +117,26 @@ struct MeetingFolder: Identifiable, Hashable {
     /// Skips meetings still recording or transcribing. Without a configured server this does nothing.
     @MainActor
     func syncNow(skip: Set<String> = []) async {
-        guard !syncing, let config = Self.syncConfig else { return }
+        guard let config = Self.syncConfig else { return }
+        guard !syncing else {
+            followUp = (followUp ?? []).union(skip)
+            return
+        }
         syncing = true
         defer { syncing = false }
-        do {
-            _ = try await sync.run(config, skip: skip.union(transcribing.map(\.lastPathComponent)))
-            syncStatus = "Synced at \(Date().formatted(date: .omitted, time: .shortened))"
-        } catch {
-            syncStatus = "Sync failed: \(error.localizedDescription)"
+        var skip = skip
+        while true {
+            do {
+                _ = try await sync.run(config, skip: skip.union(transcribing.map(\.lastPathComponent)))
+                syncStatus = "Synced at \(Date().formatted(date: .omitted, time: .shortened))"
+            } catch {
+                syncStatus = "Sync failed: \(error.localizedDescription)"
+            }
+            refresh()
+            guard let next = followUp else { break }
+            followUp = nil
+            skip = next
         }
-        refresh()
     }
 
     @MainActor
