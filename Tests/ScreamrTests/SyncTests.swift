@@ -106,3 +106,21 @@ private func all(_: String) -> Bool { true }
     let pulled = SyncEngine.merge(base: ["tags.json": "t1"], local: ["tags.json": "t1"], remote: ["tags.json": "t3"], wants: all)
     #expect(pulled.download == ["tags.json"])
 }
+
+@Test func anEditTheServerRefusedAsStaleIsPushedAgainNextRun() {
+    let theirs = ["title.txt": "t1", "tags.json": "g1"]
+    let local = ["title.txt": "t1", "tags.json": "g2"] // tagged here
+    let first = SyncEngine.merge(base: theirs, local: local, remote: theirs, wants: all)
+    var state = SyncEngine.State()
+    state.base["m"] = first.merged
+    state.base["other"] = ["a": "1"]
+    state.pendingDeletes = ["gone", "kept"]
+    SyncEngine.settle(&state, stale: ["m", "kept"], postedFrom: ["m": theirs, "other": [:]])
+    #expect(state.base["m"] == theirs)
+    #expect(state.base["other"] == ["a": "1"], "landed writes keep their merged base")
+    #expect(state.pendingDeletes == ["kept"])
+    // Next run the server has a newer record (its summary); the tag edit still wins and is pushed.
+    let next = SyncEngine.merge(base: state.base["m"]!, local: local, remote: theirs.merging(["summary.json": "s1"]) { $1 }, wants: all)
+    #expect(next.merged == ["title.txt": "t1", "tags.json": "g2", "summary.json": "s1"])
+    #expect(next.download == ["summary.json"])
+}
