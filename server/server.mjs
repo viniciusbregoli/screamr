@@ -389,6 +389,9 @@ export function start({ dataDir, token, port = 0, host = '127.0.0.1', lexicon = 
       if (req.method === 'POST' && url.pathname === '/records') {
         const records = await readJSON(req)
         if (!Array.isArray(records)) return send(res, 400, { error: 'expected an array' })
+        // Writes the server already had a newer version of. Still a 200, so older apps keep syncing as before;
+        // newer ones keep their edits to these records pending and push them again on the next run.
+        const stale = []
         db.exec('BEGIN')
         try {
           for (const r of records) {
@@ -399,7 +402,8 @@ export function start({ dataDir, token, port = 0, host = '127.0.0.1', lexicon = 
             if (r.kind === 'meeting' && !r.deleted && !parseManifest(r.body)) {
               throw new Error(`meeting ${r.id}: body must be a JSON object of file names to hashes`)
             }
-            upsert.run(r.kind, r.id, r.kind === 'meeting' && !r.deleted ? keepServerOwned(r.id, r.body) : r.body, r.updated, r.deleted ? 1 : 0)
+            const { changes } = upsert.run(r.kind, r.id, r.kind === 'meeting' && !r.deleted ? keepServerOwned(r.id, r.body) : r.body, r.updated, r.deleted ? 1 : 0)
+            if (!changes) stale.push({ kind: r.kind, id: r.id })
           }
           db.exec('COMMIT')
         } catch (e) {
@@ -408,7 +412,7 @@ export function start({ dataDir, token, port = 0, host = '127.0.0.1', lexicon = 
         }
         // Clients upload a meeting's files before its record, so they're all here by now.
         for (const r of records) if (r.kind === 'meeting') updateMetrics(r.id)
-        return send(res, 200, { cursor: Number(maxSeq.get().seq) })
+        return send(res, 200, { cursor: Number(maxSeq.get().seq), stale })
       }
 
       const blob = url.pathname.match(/^\/blobs\/([0-9a-f]{64})$/)
