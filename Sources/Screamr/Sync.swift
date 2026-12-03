@@ -157,6 +157,9 @@ actor SyncEngine {
             if remote[name] == retired || base[name] == retired {
                 merged[name] = retired
                 if local[name] != nil { delete.append(name) }
+            } else if serverOwned.contains(name) {
+                // The server's entry stands, even against a local edit, and nothing is ever uploaded for it.
+                if let theirs = remote[name], theirs != local[name], wants(name) { download.append(name) }
             } else if let mine = local[name], mine != base[name] {
                 merged[name] = mine
             } else if let theirs = remote[name], theirs != local[name], wants(name), syncs(name) {
@@ -173,6 +176,9 @@ actor SyncEngine {
 
     /// Videos can be gigabytes, so they stay on the Mac that recorded them.
     static let localOnly: Set<String> = ["screen.mp4"]
+
+    /// Written only by the sync server (pdi-lab's summaries): downloaded, never pushed.
+    static let serverOwned: Set<String> = [MeetingSummary.file]
 
     static func syncs(_ name: String) -> Bool { !name.hasPrefix(".") && !localOnly.contains(name) }
 
