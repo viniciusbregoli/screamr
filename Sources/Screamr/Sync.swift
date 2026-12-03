@@ -46,7 +46,10 @@ actor SyncEngine {
     }
 
     private struct Posted: Decodable {
+        struct Key: Decodable { let kind: String; let id: String }
         let cursor: Int
+        /// Records the server already had a newer version of, so they didn't land. Older servers don't send it.
+        let stale: [Key]?
     }
 
     let root: URL
@@ -96,6 +99,8 @@ actor SyncEngine {
         var received: [(dir: URL, files: [String])] = []
         // Retired audio that couldn't be deleted: reported after the other meetings sync, retried next run.
         var undeleted: [String] = []
+        // The server manifest each posted meeting was merged against.
+        var postedFrom: [String: Manifest] = [:]
         let local = ((try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.hasDirectoryPath && !$0.lastPathComponent.hasPrefix(".") }
             .map(\.lastPathComponent)
@@ -123,16 +128,20 @@ actor SyncEngine {
                 }
                 let body = String(decoding: try JSONEncoder().encode(merged), as: UTF8.self)
                 outgoing.append(Record(kind: "meeting", id: id, body: body, updated: now, deleted: false))
+                postedFrom[id] = theirs
             }
             state.base[id] = merged
         }
 
+        var stale: Set<String> = []
         if !outgoing.isEmpty {
             var req = request(config, "POST", config.url.appendingPathComponent("records"))
             req.httpBody = try JSONEncoder().encode(outgoing)
-            state.seen = try JSONDecoder().decode(Posted.self, from: try await send(config, req)).cursor
+            let posted = try JSONDecoder().decode(Posted.self, from: try await send(config, req))
+            state.seen = posted.cursor
+            stale = Set((posted.stale ?? []).filter { $0.kind == "meeting" }.map(\.id))
         }
-        state.pendingDeletes = []
+        Self.settle(&state, stale: stale, postedFrom: postedFrom)
         // Our own writes come back next time as no-ops, since they already match `base`.
         state.cursor = changes.cursor
         save(state)
@@ -144,6 +153,14 @@ actor SyncEngine {
         var components = URLComponents(url: config.url.appendingPathComponent("changes"), resolvingAgainstBaseURL: false)!
         components.queryItems = [URLQueryItem(name: "since", value: String(cursor))]
         return try JSONDecoder().decode(Changes.self, from: try await send(config, request(config, "GET", components.url!)))
+    }
+
+    /// After posting. A meeting the server refused as older than its copy (an edit stamped before a server-side
+    /// write, like a pdi-lab summary, landed) gets `base` back to what the server had, so this device's edits
+    /// still read as edits and go out again next run. A refused delete stays pending.
+    static func settle(_ state: inout State, stale: Set<String>, postedFrom: [String: Manifest]) {
+        for id in stale { if let theirs = postedFrom[id] { state.base[id] = theirs } }
+        state.pendingDeletes.formIntersection(stale)
     }
 
     /// Three-way merge of one meeting's files. A retired file stays retired and its local copy is deleted.
