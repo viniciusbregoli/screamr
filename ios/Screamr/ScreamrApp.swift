@@ -31,7 +31,7 @@ struct HomeView: View {
                 ForEach(library.meetings) { m in
                     NavigationLink(value: m) { MeetingRow(meeting: m) }
                         .listRowBackground(Theme.surface0)
-                        .deleteDisabled(m == recorder.folder)
+                        .deleteDisabled(m.dir == recorder.folder?.dir)
                 }
                 .onDelete { $0.map { library.meetings[$0] }.forEach(library.delete) }
             }
@@ -141,7 +141,7 @@ struct MeetingRow: View {
                 .lineLimit(1)
             }
             Group {
-                if meeting == recorder.folder {
+                if meeting.dir == recorder.folder?.dir {
                     Label("Recording", systemImage: "record.circle").foregroundStyle(Theme.red)
                 } else if library.transcribing.contains(meeting.dir) {
                     Label("Transcribing", systemImage: "ellipsis").foregroundStyle(Theme.yellow)
@@ -233,7 +233,7 @@ struct MeetingView: View {
     }
 
     @ViewBuilder private var status: some View {
-        if meeting == recorder.folder {
+        if meeting.dir == recorder.folder?.dir {
             ContentUnavailableView("Recording", systemImage: "record.circle", description: Text("The transcript appears here after you stop."))
         } else if library.transcribing.contains(meeting.dir) {
             ProgressView("Transcribing").tint(Theme.mauve)
