@@ -28,6 +28,11 @@ struct MeetingInfo: Identifiable, Hashable {
     let title: String
     /// The name the user gave it, if any; lists fall back to the recording date.
     var name: String? { MeetingTitle.read(dir) }
+    /// Read once per refresh, since the list and the suggestions look at every meeting's tags on each redraw.
+    var tags: [String] = []
+    var summary: MeetingSummary? {
+        MeetingSummary.read(dir).flatMap { $0.isEmpty ? nil : $0 }
+    }
     var transcript: URL? {
         let url = dir.appendingPathComponent("transcript.md")
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
@@ -112,7 +117,14 @@ final class Store: ObservableObject {
         let dirs = (try? FileManager.default.contentsOfDirectory(at: dir.appendingPathComponent("Meetings"), includingPropertiesForKeys: [.isDirectoryKey])) ?? []
         meetings = dirs.filter { $0.hasDirectoryPath }
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
-            .map { MeetingInfo(dir: $0, title: "Meeting \($0.lastPathComponent)") }
+            .map { MeetingInfo(dir: $0, title: "Meeting \($0.lastPathComponent)", tags: MeetingTags.read($0)) }
+    }
+
+    /// Tags across all meetings, most used first.
+    var tagUsage: [(tag: String, count: Int)] {
+        var counts: [String: Int] = [:]
+        for tag in meetings.flatMap(\.tags) { counts[tag, default: 0] += 1 }
+        return counts.map { (tag: $0.key, count: $0.value) }.sorted { ($1.count, $0.tag) < ($0.count, $1.tag) }
     }
 
     static let syncFile = keyFile.deletingLastPathComponent().appendingPathComponent("sync.json")
