@@ -88,3 +88,21 @@ private func all(_: String) -> Bool { true }
     let pushed = SyncEngine.merge(base: [:], local: [:], remote: ["screen.mp4": "v1"], wants: all)
     #expect(pushed.download.isEmpty)
 }
+
+@Test func aSummaryFromTheServerIsDownloadedAndNeverPushed() {
+    // A newer summary on the server replaces this device's copy, edited here or not.
+    let newer = SyncEngine.merge(base: ["summary.json": "s1"], local: ["summary.json": "edited"], remote: ["summary.json": "s2"], wants: all)
+    #expect(newer.merged == ["summary.json": "s2"])
+    #expect(newer.download == ["summary.json"])
+    // A local copy the server doesn't list (a backup restore, a stray file) is never offered to it.
+    let stray = SyncEngine.merge(base: [:], local: ["summary.json": "s1", "tags.json": "t1"], remote: [:], wants: all)
+    #expect(stray.merged == ["tags.json": "t1"])
+    #expect(stray.download.isEmpty)
+}
+
+@Test func tagsSyncLikeTitles() {
+    let pushed = SyncEngine.merge(base: ["tags.json": "t1"], local: ["tags.json": "t2"], remote: ["tags.json": "t1"], wants: all)
+    #expect(pushed.merged == ["tags.json": "t2"])
+    let pulled = SyncEngine.merge(base: ["tags.json": "t1"], local: ["tags.json": "t1"], remote: ["tags.json": "t3"], wants: all)
+    #expect(pulled.download == ["tags.json"])
+}
