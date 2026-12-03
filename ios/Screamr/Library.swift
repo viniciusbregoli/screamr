@@ -20,6 +20,7 @@ struct MeetingFolder: Identifiable, Hashable {
     let dir: URL
     /// Read once, so a rename changes the value and the list redraws.
     let name: String?
+    let tags: [String]
     var id: URL { dir }
     var date: Date { Self.stamp.date(from: dir.lastPathComponent) ?? Self.minuteStamp.date(from: dir.lastPathComponent) ?? .distantPast }
     var title: String { name ?? date.formatted(date: .abbreviated, time: .shortened) }
@@ -29,7 +30,10 @@ struct MeetingFolder: Identifiable, Hashable {
     init(dir: URL) {
         self.dir = dir
         name = MeetingTitle.read(dir)
+        tags = MeetingTags.read(dir)
     }
+    /// Read on demand: it only shows on the meeting screen, and sync can replace the file at any time.
+    var summary: MeetingSummary? { MeetingSummary.read(dir) }
     var audio: URL { dir.appendingPathComponent("mic.m4a") }
     var wordsFile: URL { dir.appendingPathComponent("mic.words.json") }
     var transcript: URL { dir.appendingPathComponent("transcript.md") }
@@ -91,6 +95,12 @@ struct MeetingFolder: Identifiable, Hashable {
         try MeetingTitle.retitle(transcript: meeting.transcript, heading: MeetingFolder(dir: meeting.dir).heading)
         refresh()
         await syncNow()
+    }
+
+    /// The caller syncs when it's done editing, so a burst of edits doesn't start a sync per tag.
+    func setTags(_ tags: [String], for meeting: MeetingFolder) throws {
+        try MeetingTags.write(tags, to: meeting.dir)
+        refresh()
     }
 
     func delete(_ meeting: MeetingFolder) {
