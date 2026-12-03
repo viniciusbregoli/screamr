@@ -31,7 +31,7 @@ struct HomeView: View {
                 ForEach(library.meetings) { m in
                     NavigationLink(value: m) { MeetingRow(meeting: m) }
                         .listRowBackground(Theme.surface0)
-                        .deleteDisabled(m == recorder.folder)
+                        .deleteDisabled(m.dir == recorder.folder?.dir)
                 }
                 .onDelete { $0.map { library.meetings[$0] }.forEach(library.delete) }
             }
@@ -131,8 +131,17 @@ struct MeetingRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(meeting.title).foregroundStyle(Theme.text)
+            if !meeting.tags.isEmpty {
+                HStack(spacing: 4) {
+                    ForEach(meeting.tags.prefix(3), id: \.self) { TagChip(tag: $0) }
+                    if meeting.tags.count > 3 {
+                        Text("+\(meeting.tags.count - 3)").font(.caption).foregroundStyle(Theme.overlay0)
+                    }
+                }
+                .lineLimit(1)
+            }
             Group {
-                if meeting == recorder.folder {
+                if meeting.dir == recorder.folder?.dir {
                     Label("Recording", systemImage: "record.circle").foregroundStyle(Theme.red)
                 } else if library.transcribing.contains(meeting.dir) {
                     Label("Transcribing", systemImage: "ellipsis").foregroundStyle(Theme.yellow)
@@ -159,10 +168,12 @@ struct MeetingView: View {
     @State private var renaming = false
     @State private var draft = ""
     @State private var renameError: String?
+    @State private var editingTags = false
 
     /// Read from the library, since `meeting` is the value this screen opened with: a rename here or one
     /// synced from another device only shows up in the refreshed list.
-    private var title: String { library.meetings.first { $0.dir == meeting.dir }?.title ?? meeting.title }
+    private var current: MeetingFolder { library.meetings.first { $0.dir == meeting.dir } ?? meeting }
+    private var title: String { current.title }
 
     // Computed, so a theme change is picked up: a stored static would keep the first theme's colors.
     private static var colors: [Color] { [Theme.mauve, Theme.peach, Theme.teal, Theme.pink, Theme.blue, Theme.yellow, Theme.green, Theme.lavender] }
@@ -170,8 +181,18 @@ struct MeetingView: View {
     var body: some View {
         let _ = theme
         let segments = library.transcribing.contains(meeting.dir) ? [] : meeting.segments
+        let tags = current.tags
+        let summary = current.summary.flatMap { $0.isEmpty ? nil : $0 }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
+                if !tags.isEmpty {
+                    FlowLayout { ForEach(tags, id: \.self) { TagChip(tag: $0) } }
+                }
+                if let summary { SummaryCard(summary: summary) }
+                // Below the tags and summary rather than over them, so the Transcribe retry stays reachable.
+                if segments.isEmpty && (!tags.isEmpty || summary != nil) {
+                    status.frame(maxWidth: .infinity).padding(.top, 24)
+                }
                 ForEach(segments.indices, id: \.self) { i in
                     let s = segments[i]
                     VStack(alignment: .leading, spacing: 4) {
@@ -187,7 +208,7 @@ struct MeetingView: View {
             .padding()
         }
         .background(Theme.base)
-        .overlay { if segments.isEmpty { status } }
+        .overlay { if segments.isEmpty && tags.isEmpty && summary == nil { status } }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -195,10 +216,12 @@ struct MeetingView: View {
                 draft = library.meetings.first { $0.dir == meeting.dir }?.name ?? ""
                 renaming = true
             }
+            Button("Tags", systemImage: "tag") { editingTags = true }
             if meeting.isTranscribed {
                 ShareLink(item: meeting.transcript)
             }
         }
+        .sheet(isPresented: $editingTags) { TagEditor(meeting: current) }
         .alert("Rename meeting", isPresented: $renaming) {
             TextField("Title", text: $draft)
             Button("Save") {
@@ -214,7 +237,7 @@ struct MeetingView: View {
     }
 
     @ViewBuilder private var status: some View {
-        if meeting == recorder.folder {
+        if meeting.dir == recorder.folder?.dir {
             ContentUnavailableView("Recording", systemImage: "record.circle", description: Text("The transcript appears here after you stop."))
         } else if library.transcribing.contains(meeting.dir) {
             ProgressView("Transcribing").tint(Theme.mauve)

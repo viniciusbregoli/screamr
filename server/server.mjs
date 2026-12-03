@@ -13,11 +13,41 @@ import { loadRubric } from './rubric.mjs'
 export const RETIRED = 'retired'
 const AUDIO = ['mic.m4a', 'system.m4a']
 export const TITLE = 'title.txt'
+export const SUMMARY = 'summary.json'
+/** Files only the server writes: a device's copy of one never replaces the server's. */
+export const SERVER_OWNED = [SUMMARY]
+export const SUMMARY_MAX_BYTES = 64 * 1024
+/** What GET /metrics advertises, so clients can tell which write endpoints exist. */
+export const FEATURES = ['title', 'summary']
 
 /** A meeting title as the apps store it: one line, trimmed, at most 120 characters. Null when too long. */
 export function cleanTitle(raw) {
   const title = raw.split(/[\r\n]+/).join(' ').trim()
   return [...title].length > 120 ? null : title
+}
+
+const isText = (v) => typeof v === 'string'
+const isTextOrNull = (v) => v === null || typeof v === 'string'
+const isTextList = (v) => Array.isArray(v) && v.every(isText)
+
+/**
+ * A meeting summary (as pdi-lab generates it) with only the contract's fields, in the contract's order,
+ * or null when the value isn't one.
+ */
+export function cleanSummary(s) {
+  if (!s || typeof s !== 'object' || Array.isArray(s) || s.version !== 1) return null
+  if (!isTextOrNull(s.title) || !isTextList(s.about) || !isTextList(s.decisions) || !isTextList(s.open_questions)) return null
+  if (!Array.isArray(s.next_steps)) return null
+  const steps = []
+  for (const n of s.next_steps) {
+    if (!n || typeof n !== 'object' || !isTextOrNull(n.who ?? null) || !isText(n.what) || !isTextOrNull(n.deadline ?? null)) return null
+    steps.push({ who: n.who ?? null, what: n.what, deadline: n.deadline ?? null })
+  }
+  if (!isText(s.model) || !s.model.trim() || !isText(s.generated_at) || Number.isNaN(Date.parse(s.generated_at))) return null
+  return {
+    version: 1, title: s.title, about: s.about, decisions: s.decisions, next_steps: steps,
+    open_questions: s.open_questions, model: s.model, generated_at: s.generated_at,
+  }
 }
 
 /** A meeting's files, `{ name: sha256 | "retired" }`, or null when the body isn't one. */
@@ -179,13 +209,53 @@ export function start({ dataDir, token, port = 0, host = '127.0.0.1', lexicon = 
     req.on('end', () => { try { resolve(JSON.parse(data)) } catch (e) { reject(e) } })
     req.on('error', reject)
   })
+  /** The body as JSON, or `tooLarge` past `limit` bytes (read to the end, so the reply still reaches the client). */
+  const tooLarge = Symbol('too large')
+  const readLimitedJSON = (req, limit) => new Promise((resolve, reject) => {
+    const chunks = []
+    let size = 0
+    req.on('data', (c) => { size += c.length; if (size <= limit) chunks.push(c) })
+    req.on('end', () => {
+      if (size > limit) return resolve(tooLarge)
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))) } catch (e) { reject(e) }
+    })
+    req.on('error', reject)
+  })
   const blobPath = (hash) => join(blobs, hash.slice(0, 2), hash)
+  /** Stores `data` as a blob unless it's already there, and returns its hash. */
+  const putBlob = (data) => {
+    const hash = createHash('sha256').update(data).digest('hex')
+    if (!existsSync(blobPath(hash))) {
+      mkdirSync(join(blobs, hash.slice(0, 2)), { recursive: true })
+      const part = join(tmp, `${hash}.${process.pid}.${Date.now()}`)
+      writeFileSync(part, data)
+      renameSync(part, blobPath(hash))
+    }
+    return hash
+  }
   // Manifest values come from clients: anything but a SHA-256 could point outside the blob directory.
   const storedBlob = (hash) => (typeof hash === 'string' && /^[0-9a-f]{64}$/.test(hash) && existsSync(blobPath(hash)) ? blobPath(hash) : null)
   const titleOf = (id) => {
     const record = meetingRecord.get(id)
     const path = storedBlob(record && !record.deleted ? parseManifest(record.body)?.[TITLE] : null)
     return path ? cleanTitle(readFileSync(path, 'utf8')) || null : null
+  }
+
+  // A device posts its whole merged manifest, which can carry a summary it pulled before pdi-lab wrote a
+  // newer one; with the latest edit winning, that would put the old summary back. So server-owned files
+  // always keep the server's current entry, whatever the device sent.
+  const keepServerOwned = (id, body) => {
+    const incoming = parseManifest(body)
+    const current = meetingRecord.get(id)
+    const stored = current && !current.deleted ? parseManifest(current.body) ?? {} : {}
+    let changed = false
+    for (const name of SERVER_OWNED) {
+      if (incoming[name] === stored[name]) continue
+      if (stored[name] === undefined) delete incoming[name]
+      else incoming[name] = stored[name]
+      changed = true
+    }
+    return changed ? JSON.stringify(incoming) : body
   }
 
   // Meeting audio carries everyone's voices, biometric data under LGPD, so it's kept for retentionDays from the
@@ -279,7 +349,7 @@ export function start({ dataDir, token, port = 0, host = '127.0.0.1', lexicon = 
       }
 
       if (req.method === 'GET' && url.pathname === '/metrics') {
-        return send(res, 200, { metrics: allMetrics.all().map((r) => ({ meeting: r.meeting, ...JSON.parse(r.body), title: titleOf(r.meeting) })) })
+        return send(res, 200, { features: FEATURES, metrics: allMetrics.all().map((r) => ({ meeting: r.meeting, ...JSON.parse(r.body), title: titleOf(r.meeting) })) })
       }
 
       const rename = url.pathname.match(/^\/meetings\/([^/]+)\/title$/)
@@ -294,23 +364,34 @@ export function start({ dataDir, token, port = 0, host = '127.0.0.1', lexicon = 
         if (!manifest) return send(res, 409, { error: 'meeting record is not a file manifest' })
         // Clearing stores an empty file rather than dropping the entry: devices never delete a file the
         // manifest stops listing, so they would push the old title back.
-        const data = Buffer.from(title, 'utf8')
-        const hash = createHash('sha256').update(data).digest('hex')
-        if (!existsSync(blobPath(hash))) {
-          mkdirSync(join(blobs, hash.slice(0, 2)), { recursive: true })
-          const part = join(tmp, `${hash}.${process.pid}.${Date.now()}`)
-          writeFileSync(part, data)
-          renameSync(part, blobPath(hash))
-        }
-        manifest[TITLE] = hash
+        manifest[TITLE] = putBlob(Buffer.from(title, 'utf8'))
         // Newer than the stored version, so it lands even if a device's clock ran ahead.
         upsert.run('meeting', id, JSON.stringify(manifest), Math.max(now() / 1000, record.updated + 0.001), 0)
         return send(res, 200, { ok: true, title })
       }
 
+      const summaryRoute = url.pathname.match(/^\/meetings\/([^/]+)\/summary$/)
+      if (req.method === 'PUT' && summaryRoute) {
+        const id = decodeURIComponent(summaryRoute[1])
+        const body = await readLimitedJSON(req, SUMMARY_MAX_BYTES).catch(() => null)
+        if (body === tooLarge) return send(res, 413, { error: `summary is larger than ${SUMMARY_MAX_BYTES} bytes` })
+        const summary = cleanSummary(body)
+        if (!summary) return send(res, 400, { error: 'expected a version 1 summary: title, about, decisions, next_steps, open_questions, model, generated_at' })
+        const record = meetingRecord.get(id)
+        if (!record || record.deleted) return send(res, 404, { error: 'no such meeting' })
+        const manifest = parseManifest(record.body)
+        if (!manifest) return send(res, 409, { error: 'meeting record is not a file manifest' })
+        manifest[SUMMARY] = putBlob(Buffer.from(JSON.stringify(summary, null, 2) + '\n', 'utf8'))
+        upsert.run('meeting', id, JSON.stringify(manifest), Math.max(now() / 1000, record.updated + 0.001), 0)
+        return send(res, 200, { ok: true, hash: manifest[SUMMARY] })
+      }
+
       if (req.method === 'POST' && url.pathname === '/records') {
         const records = await readJSON(req)
         if (!Array.isArray(records)) return send(res, 400, { error: 'expected an array' })
+        // Writes the server already had a newer version of. Still a 200, so older apps keep syncing as before;
+        // newer ones keep their edits to these records pending and push them again on the next run.
+        const stale = []
         db.exec('BEGIN')
         try {
           for (const r of records) {
@@ -321,7 +402,8 @@ export function start({ dataDir, token, port = 0, host = '127.0.0.1', lexicon = 
             if (r.kind === 'meeting' && !r.deleted && !parseManifest(r.body)) {
               throw new Error(`meeting ${r.id}: body must be a JSON object of file names to hashes`)
             }
-            upsert.run(r.kind, r.id, r.body, r.updated, r.deleted ? 1 : 0)
+            const { changes } = upsert.run(r.kind, r.id, r.kind === 'meeting' && !r.deleted ? keepServerOwned(r.id, r.body) : r.body, r.updated, r.deleted ? 1 : 0)
+            if (!changes) stale.push({ kind: r.kind, id: r.id })
           }
           db.exec('COMMIT')
         } catch (e) {
@@ -330,7 +412,7 @@ export function start({ dataDir, token, port = 0, host = '127.0.0.1', lexicon = 
         }
         // Clients upload a meeting's files before its record, so they're all here by now.
         for (const r of records) if (r.kind === 'meeting') updateMetrics(r.id)
-        return send(res, 200, { cursor: Number(maxSeq.get().seq) })
+        return send(res, 200, { cursor: Number(maxSeq.get().seq), stale })
       }
 
       const blob = url.pathname.match(/^\/blobs\/([0-9a-f]{64})$/)

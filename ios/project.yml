@@ -15,7 +15,8 @@ targets:
     platform: iOS
     sources:
       - Screamr
-      # Shared with the Mac app: Scribe client, sync engine, transcript rendering and the Mocha palette.
+      # Shared with the Mac app: Scribe client, sync engine, transcript rendering, meeting tags and summary, and the Mocha palette.
+      - path: ../Sources/Screamr/MeetingInfo.swift
       - path: ../Sources/Screamr/Scribe.swift
       - path: ../Sources/Screamr/Sync.swift
       - path: ../Sources/Screamr/Transcript.swift

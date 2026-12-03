@@ -37,6 +37,7 @@ First launch asks for **Accessibility** (hotkeys and pasting; relaunch after gra
 | Ctrl+Opt+Cmd+M | Start or stop a meeting recording |
 | Ctrl+Opt+Cmd+D | Open the dashboard (or open the app again) |
 | Cmd+R | Rename the selected meeting (Meetings section) |
+| T | Tag the selected meeting (Meetings section, outside text fields) |
 
 ## Dashboard
 
@@ -46,6 +47,8 @@ Dictionary words are sent to Scribe as key terms. A replacement also rewrites wh
 
 Meetings are saved to `~/Library/Application Support/Screamr/Meetings/<date>/` as `mic.m4a`, `system.m4a` and `transcript.md`. Give a meeting a title with Cmd+R (or "Rename meeting" in the palette); it lives in the folder's `title.txt`, heads the transcript and syncs to the iPhone. An empty title goes back to the date. The mic channel is labeled "You" (or "Room N" when several people share the mic); call audio is diarized into "Speaker N". Use headphones on calls, otherwise the mic also picks up the other side. A meeting can also record the entire screen or one app (Meeting Video in the menu bar, or the picker next to Record meeting; macOS 15+, needs the Screen Recording permission). It is saved as `screen.mp4` with your mic and the sound being recorded: everything the Mac plays for the entire screen, only that app's sound for one app (record the call app itself to hear the other side in the video; `system.m4a` always has it). The video stays on this Mac (it is not synced).
 
+Tag meetings (checkpoint, daily, 1:1, cliente...) from the field under the title: press T to focus it, Return adds the typed tag or the highlighted suggestion (tags already in use, then a few defaults), Backspace in the empty field removes the last one. Tags are lowercased, at most 32 characters and 10 per meeting, and live in the folder's `tags.json`, which syncs to the iPhone. The list shows each meeting's tags and can be filtered by one (the tag menu in the header, or "Filter meetings" in the palette). When pdi-lab has summarized a meeting, its `summary.json` shows as a collapsible Summary above the transcript: what it was about, decisions, next steps and open questions.
+
 ## People
 
 After each meeting, every speaker with at least 3 seconds of speech gets a voice fingerprint, computed on this Mac with [FluidAudio](https://github.com/FluidInference/FluidAudio) (its Core ML models download once on first use). Fingerprints are matched against known people, so the same voice gets the same label in every meeting: "Unknown 3" until you name them in the People section, then their name, in past transcripts too. Unnamed people heard in two or more meetings are flagged as "Appears often". A lone voice on the mic starts out named "You". If one person gets split in two, merge them.
@@ -54,7 +57,7 @@ Each meeting folder keeps `mic.words.json` / `system.words.json` (Scribe's word 
 
 ## iPhone
 
-`ios/` is a meeting recorder for in-person meetings: tap record, lock the phone, tap stop, and the recording is transcribed by Scribe with speakers separated. It shares the Scribe client, transcript rendering and palette with the Mac app, and keeps the same folder layout (`mic.m4a`, `mic.words.json`, `transcript.md`) under Documents/Meetings, which the Files app can browse. The API key goes in the app's Settings and is stored in the Keychain. Rename a meeting from the pencil button on its screen. Requires iOS 17 and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+`ios/` is a meeting recorder for in-person meetings: tap record, lock the phone, tap stop, and the recording is transcribed by Scribe with speakers separated. It shares the Scribe client, transcript rendering and palette with the Mac app, and keeps the same folder layout (`mic.m4a`, `mic.words.json`, `transcript.md`) under Documents/Meetings, which the Files app can browse. The API key goes in the app's Settings and is stored in the Keychain. Rename a meeting from the pencil button on its screen, and edit its tags from the tag button; a meeting's summary from pdi-lab shows above its transcript. Requires iOS 17 and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
 ```sh
 ios/run.sh          # booted simulator
@@ -69,6 +72,8 @@ Meetings sync between the Mac and the iPhone through a small server you run your
 - **Mac meetings** reach the iPhone as transcripts. Audio stays on the device that recorded it, plus the server.
 - **When:** the Mac syncs on launch, every 5 minutes and after each transcription; the iPhone when opened, after a transcription and on pull-to-refresh.
 - **Titles:** `title.txt` syncs like any other file, and the server can set one too (`PUT /meetings/<id>/title` with `{ "title": "..." }`, the same token), which is how pdi-lab renames meetings. `GET /metrics` returns each meeting's `title`.
+- **Tags:** `tags.json` (a JSON array of lowercase strings) is edited on the devices and syncs like any other file; the server only stores it.
+- **Summaries:** `summary.json` is written only by the server, through `PUT /meetings/<id>/summary` (same token) with `{ "version": 1, "title", "about": [...], "decisions": [...], "next_steps": [{ "who", "what", "deadline" }], "open_questions": [...], "model", "generated_at" }`, at most 64 KB. That is how pdi-lab publishes the summaries it generates. Devices download it and never upload it, and the server keeps its own entry whatever a device posts, so an old copy can't replace a newer one. `GET /metrics` lists the write endpoints in `features` (`title`, `summary`); an unknown meeting gets a 404 with `no such meeting`, unlike the generic `not found` of a server without the route.
 - **Settings:** server URL and token, on the Mac in Settings > Sync (stored in `~/.config/screamr/sync.json`, mode 600), on the iPhone in Settings (token in the Keychain).
 
 Deploying, as on munchkin: copy `server/server.mjs` to `~/services/screamr-sync/app/`, put `SCREAMR_SYNC_TOKEN=$(openssl rand -hex 32)` in `~/services/screamr-sync/.env`, run it as a read-only `node:26-alpine` container with `./screamr-sync/data` mounted at `/data`, and expose it to the tailnet only with `tailscale serve --bg --https=8796 http://127.0.0.1:8796`.

@@ -88,3 +88,39 @@ private func all(_: String) -> Bool { true }
     let pushed = SyncEngine.merge(base: [:], local: [:], remote: ["screen.mp4": "v1"], wants: all)
     #expect(pushed.download.isEmpty)
 }
+
+@Test func aSummaryFromTheServerIsDownloadedAndNeverPushed() {
+    // A newer summary on the server replaces this device's copy, edited here or not.
+    let newer = SyncEngine.merge(base: ["summary.json": "s1"], local: ["summary.json": "edited"], remote: ["summary.json": "s2"], wants: all)
+    #expect(newer.merged == ["summary.json": "s2"])
+    #expect(newer.download == ["summary.json"])
+    // A local copy the server doesn't list (a backup restore, a stray file) is never offered to it.
+    let stray = SyncEngine.merge(base: [:], local: ["summary.json": "s1", "tags.json": "t1"], remote: [:], wants: all)
+    #expect(stray.merged == ["tags.json": "t1"])
+    #expect(stray.download.isEmpty)
+}
+
+@Test func tagsSyncLikeTitles() {
+    let pushed = SyncEngine.merge(base: ["tags.json": "t1"], local: ["tags.json": "t2"], remote: ["tags.json": "t1"], wants: all)
+    #expect(pushed.merged == ["tags.json": "t2"])
+    let pulled = SyncEngine.merge(base: ["tags.json": "t1"], local: ["tags.json": "t1"], remote: ["tags.json": "t3"], wants: all)
+    #expect(pulled.download == ["tags.json"])
+}
+
+@Test func anEditTheServerRefusedAsStaleIsPushedAgainNextRun() {
+    let theirs = ["title.txt": "t1", "tags.json": "g1"]
+    let local = ["title.txt": "t1", "tags.json": "g2"] // tagged here
+    let first = SyncEngine.merge(base: theirs, local: local, remote: theirs, wants: all)
+    var state = SyncEngine.State()
+    state.base["m"] = first.merged
+    state.base["other"] = ["a": "1"]
+    state.pendingDeletes = ["gone", "kept"]
+    SyncEngine.settle(&state, stale: ["m", "kept"], postedFrom: ["m": theirs, "other": [:]])
+    #expect(state.base["m"] == theirs)
+    #expect(state.base["other"] == ["a": "1"], "landed writes keep their merged base")
+    #expect(state.pendingDeletes == ["kept"])
+    // Next run the server has a newer record (its summary); the tag edit still wins and is pushed.
+    let next = SyncEngine.merge(base: state.base["m"]!, local: local, remote: theirs.merging(["summary.json": "s1"]) { $1 }, wants: all)
+    #expect(next.merged == ["title.txt": "t1", "tags.json": "g2", "summary.json": "s1"])
+    #expect(next.download == ["summary.json"])
+}

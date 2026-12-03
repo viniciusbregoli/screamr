@@ -20,6 +20,7 @@ struct MeetingFolder: Identifiable, Hashable {
     let dir: URL
     /// Read once, so a rename changes the value and the list redraws.
     let name: String?
+    let tags: [String]
     var id: URL { dir }
     var date: Date { Self.stamp.date(from: dir.lastPathComponent) ?? Self.minuteStamp.date(from: dir.lastPathComponent) ?? .distantPast }
     var title: String { name ?? date.formatted(date: .abbreviated, time: .shortened) }
@@ -29,7 +30,10 @@ struct MeetingFolder: Identifiable, Hashable {
     init(dir: URL) {
         self.dir = dir
         name = MeetingTitle.read(dir)
+        tags = MeetingTags.read(dir)
     }
+    /// Read on demand: it only shows on the meeting screen, and sync can replace the file at any time.
+    var summary: MeetingSummary? { MeetingSummary.read(dir) }
     var audio: URL { dir.appendingPathComponent("mic.m4a") }
     var wordsFile: URL { dir.appendingPathComponent("mic.words.json") }
     var transcript: URL { dir.appendingPathComponent("transcript.md") }
@@ -59,6 +63,8 @@ struct MeetingFolder: Identifiable, Hashable {
     private(set) var transcribing: Set<URL> = []
     var errors: [URL: String] = [:]
     private(set) var syncing = false
+    /// Meetings to skip in one more run, requested while a sync was running (it may have read the files already).
+    @ObservationIgnored private var followUp: Set<String>?
     private(set) var syncStatus = ""
     // Audio stays on the device that recorded it; the iPhone only needs transcripts and labels.
     private let sync = SyncEngine(root: root, stateFile: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -93,6 +99,12 @@ struct MeetingFolder: Identifiable, Hashable {
         await syncNow()
     }
 
+    /// The caller syncs when it's done editing, so a burst of edits doesn't start a sync per tag.
+    func setTags(_ tags: [String], for meeting: MeetingFolder) throws {
+        try MeetingTags.write(tags, to: meeting.dir)
+        refresh()
+    }
+
     func delete(_ meeting: MeetingFolder) {
         try? FileManager.default.removeItem(at: meeting.dir)
         refresh()
@@ -105,16 +117,26 @@ struct MeetingFolder: Identifiable, Hashable {
     /// Skips meetings still recording or transcribing. Without a configured server this does nothing.
     @MainActor
     func syncNow(skip: Set<String> = []) async {
-        guard !syncing, let config = Self.syncConfig else { return }
+        guard let config = Self.syncConfig else { return }
+        guard !syncing else {
+            followUp = (followUp ?? []).union(skip)
+            return
+        }
         syncing = true
         defer { syncing = false }
-        do {
-            _ = try await sync.run(config, skip: skip.union(transcribing.map(\.lastPathComponent)))
-            syncStatus = "Synced at \(Date().formatted(date: .omitted, time: .shortened))"
-        } catch {
-            syncStatus = "Sync failed: \(error.localizedDescription)"
+        var skip = skip
+        while true {
+            do {
+                _ = try await sync.run(config, skip: skip.union(transcribing.map(\.lastPathComponent)))
+                syncStatus = "Synced at \(Date().formatted(date: .omitted, time: .shortened))"
+            } catch {
+                syncStatus = "Sync failed: \(error.localizedDescription)"
+            }
+            refresh()
+            guard let next = followUp else { break }
+            followUp = nil
+            skip = next
         }
-        refresh()
     }
 
     @MainActor

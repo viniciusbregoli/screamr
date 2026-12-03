@@ -40,6 +40,7 @@ let shortcutList: [(keys: String, action: String)] = [
     ("/", "Search history"),
     ("⌘N", "Add a word or snippet"),
     ("⌘R", "Rename the selected meeting"),
+    ("t", "Tag the selected meeting"),
     ("?", "Show shortcuts"),
     ("⌘+ / ⌘- / ⌘0", "Zoom in, out, reset"),
     ("Esc", "Close palette, help, or this window"),
@@ -56,6 +57,8 @@ struct Dashboard: View {
     @State private var help = false
     @State private var searchRequest = 0
     @State private var renameRequested = false
+    @State private var tagRequested = false
+    @State private var tagFilter: String?
     @FocusState private var rootFocused: Bool
 
     init(store: Store, actions: DashboardActions, pane: Pane = .home) {
@@ -70,7 +73,7 @@ struct Dashboard: View {
             Group {
                 switch pane {
                 case .home: HomePane(store: store, searchRequest: searchRequest)
-                case .meetings: MeetingsPane(store: store, actions: actions, renameRequested: $renameRequested)
+                case .meetings: MeetingsPane(store: store, actions: actions, renameRequested: $renameRequested, tagRequested: $tagRequested, tagFilter: $tagFilter)
                 case .people: PeoplePane(store: store)
                 case .dictionary:
                     PairEditor(items: $store.dictionary, first: \.phrase, second: \.replacement, make: DictionaryEntry.init,
@@ -97,6 +100,11 @@ struct Dashboard: View {
         // Single-key shortcuts only reach here when no text field has focus, so typing is never hijacked.
         .onKeyPress("?") { help = true; return .handled }
         .onKeyPress("/") { pane = .home; searchRequest += 1; return .handled }
+        .onKeyPress("t") {
+            guard pane == .meetings else { return .ignored }
+            tagRequested = true
+            return .handled
+        }
         .onExitCommand { NSApp.keyWindow?.performClose(nil) }
         .sheet(isPresented: $palette) {
             CommandPalette(commands: commands) { palette = false }
@@ -227,12 +235,15 @@ struct Dashboard: View {
             PaletteCommand(title: "Import a recording", hint: "⌘I") { pane = .meetings; actions.importRecording() },
             PaletteCommand(title: "Search dictation history", hint: "/") { pane = .home; searchRequest += 1 },
             PaletteCommand(title: "Rename meeting", hint: "⌘R") { pane = .meetings; renameRequested = true },
+            PaletteCommand(title: "Tag meeting", hint: "t") { pane = .meetings; tagRequested = true },
+            PaletteCommand(title: "Clear tag filter", hint: "") { tagFilter = nil },
             PaletteCommand(title: "Open meetings folder", hint: "") {
                 try? FileManager.default.createDirectory(at: Meeting.root, withIntermediateDirectories: true)
                 NSWorkspace.shared.open(Meeting.root)
             },
             PaletteCommand(title: "Show keyboard shortcuts", hint: "?") { help = true },
-        ] + Theme.all.map { p in PaletteCommand(title: "Theme: \(p.name)", hint: "") { theme = p.id } }
+        ] + store.tagUsage.map { u in PaletteCommand(title: "Filter meetings: \(u.tag)", hint: "") { pane = .meetings; tagFilter = u.tag } }
+          + Theme.all.map { p in PaletteCommand(title: "Theme: \(p.name)", hint: "") { theme = p.id } }
     }
 }
 
@@ -477,11 +488,18 @@ private struct MeetingsPane: View {
     let actions: DashboardActions
     /// A flag rather than a counter: the palette can open this pane fresh, and it has to consume the request on appear.
     @Binding var renameRequested: Bool
+    @Binding var tagRequested: Bool
+    @Binding var tagFilter: String?
     @State private var selection: MeetingInfo.ID?
     @State private var renaming = false
     @State private var draft = ""
     @State private var renameError: String?
     @FocusState private var titleFocused: Bool
+    @State private var tagDraft = ""
+    @State private var tagHighlight: Int?
+    @State private var tagError: String?
+    @FocusState private var tagFocused: Bool
+    @AppStorage("summaryCollapsed") private var summaryCollapsed = false
     /// Bumped after a correction, since a line fix rewrites files without changing the store.
     @State private var edits = 0
     @Environment(\.zoom) private var zoom
@@ -489,6 +507,11 @@ private struct MeetingsPane: View {
     private static var colors: [Color] { [Theme.mauve, Theme.peach, Theme.teal, Theme.pink, Theme.blue, Theme.yellow, Theme.green, Theme.lavender] }
 
     private var selected: MeetingInfo? { store.meetings.first { $0.id == selection } }
+
+    private var visibleMeetings: [MeetingInfo] {
+        guard let tagFilter else { return store.meetings }
+        return store.meetings.filter { $0.tags.contains(tagFilter) }
+    }
 
     /// Who to offer in the correction menu: the user first, then whoever shows up most.
     private var people: [Person] {
@@ -500,6 +523,7 @@ private struct MeetingsPane: View {
             HStack(alignment: .top) {
                 PaneHeader(title: "Meetings", blurb: "Mic and call audio, transcribed by Scribe with speakers recognized by voice.")
                 Spacer()
+                if !store.tagUsage.isEmpty { tagFilterMenu }
                 Button(action: actions.importRecording) { HStack(spacing: 4) { Text("Import recording"); KeyChip("⌘I") } }
                     .disabled(store.transcribingMeeting || store.meetingActive)
                     .help("Transcribe audio from a voice recorder as a meeting")
@@ -508,7 +532,7 @@ private struct MeetingsPane: View {
                 empty
             } else {
                 HStack(alignment: .top, spacing: 16) {
-                    List(store.meetings, selection: $selection) { m in
+                    List(visibleMeetings, selection: $selection) { m in
                         VStack(alignment: .leading, spacing: 3) {
                             Text(m.name ?? m.date?.formatted(date: .abbreviated, time: .shortened) ?? m.title).zfont(13, .medium)
                             Group {
@@ -519,6 +543,7 @@ private struct MeetingsPane: View {
                                 }
                             }
                             .zfont(11).lineLimit(1)
+                            if !m.tags.isEmpty { rowTags(m.tags) }
                         }
                         .padding(.vertical, 3)
                         .listRowBackground(selection == m.id ? Theme.surface0 : Theme.base)
@@ -535,11 +560,60 @@ private struct MeetingsPane: View {
         .panePadding()
         .onAppear {
             store.refreshMeetings()
-            selection = selection ?? store.meetings.first?.id
+            dropStaleFilter()
+            selection = selection ?? visibleMeetings.first?.id
             consumeRenameRequest()
+            consumeTagRequest()
         }
         .onChange(of: renameRequested) { consumeRenameRequest() }
-        .onChange(of: selection) { renaming = false; renameError = nil }
+        .onChange(of: tagRequested) { consumeTagRequest() }
+        .onChange(of: selection) { renaming = false; renameError = nil; tagDraft = ""; tagError = nil }
+        .onChange(of: tagFilter) { keepSelectionVisible() }
+        .onChange(of: store.meetings) { dropStaleFilter(); keepSelectionVisible() }
+    }
+
+    /// A filter whose last meeting lost the tag would leave an empty list with no way to see why.
+    private func dropStaleFilter() {
+        if let tagFilter, !store.meetings.contains(where: { $0.tags.contains(tagFilter) }) { self.tagFilter = nil }
+    }
+
+    private func keepSelectionVisible() {
+        guard !visibleMeetings.contains(where: { $0.id == selection }) else { return }
+        selection = visibleMeetings.first?.id
+    }
+
+    private func consumeTagRequest() {
+        guard tagRequested else { return }
+        tagRequested = false
+        // After the palette sheet has dismissed and a freshly shown pane has built its detail view.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { tagFocused = true }
+    }
+
+    private var tagFilterMenu: some View {
+        Menu {
+            Button("All tags") { tagFilter = nil }
+            Divider()
+            ForEach(store.tagUsage, id: \.tag) { u in
+                Button("\(u.tag) (\(u.count))") { tagFilter = u.tag }
+            }
+        } label: {
+            Label(tagFilter ?? "All tags", systemImage: "tag")
+        }
+        .menuStyle(.button).menuIndicator(.hidden).fixedSize()
+        .help("Show only meetings with a tag")
+    }
+
+    private func rowTags(_ tags: [String]) -> some View {
+        HStack(spacing: 4) {
+            ForEach(tags.prefix(3), id: \.self) { tag in
+                Text(tag).zfont(10).lineLimit(1)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(Theme.surface0, in: Capsule())
+                    .foregroundStyle(Theme.subtext0)
+            }
+            if tags.count > 3 { Text("+\(tags.count - 3)").zfont(10).foregroundStyle(Theme.overlay2) }
+        }
+        .clipped()
     }
 
     private func consumeRenameRequest() {
@@ -625,32 +699,185 @@ private struct MeetingsPane: View {
                 } label: { Image(systemName: "trash") }
                     .help("Move to Trash")
             }
+            tagEditor(m)
             ScrollView {
-                let segments = self.segments(m)
-                let speakers = segments.map(\.speaker).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-                if segments.isEmpty {
-                    Text(store.transcribingMeeting ? "Transcribing..." : "No transcript yet. The audio is saved, so you can transcribe it now.")
-                        .foregroundStyle(Theme.subtext0).frame(maxWidth: .infinity, alignment: .leading).padding(18)
-                } else {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        ForEach(segments.indices, id: \.self) { i in
-                            let s = segments[i]
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 8) {
-                                    speakerMenu(m, s, color: Self.colors[(speakers.firstIndex(of: s.speaker) ?? 0) % Self.colors.count])
-                                    Text(clock(s.start)).zfont(11).monospacedDigit().foregroundStyle(Theme.overlay2)
+                VStack(alignment: .leading, spacing: 0) {
+                    if let summary = m.summary { summarySection(summary) }
+                    let segments = self.segments(m)
+                    let speakers = segments.map(\.speaker).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+                    if segments.isEmpty {
+                        Text(store.transcribingMeeting ? "Transcribing..." : "No transcript yet. The audio is saved, so you can transcribe it now.")
+                            .foregroundStyle(Theme.subtext0).frame(maxWidth: .infinity, alignment: .leading).padding(18)
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 14) {
+                            ForEach(segments.indices, id: \.self) { i in
+                                let s = segments[i]
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 8) {
+                                        speakerMenu(m, s, color: Self.colors[(speakers.firstIndex(of: s.speaker) ?? 0) % Self.colors.count])
+                                        Text(clock(s.start)).zfont(11).monospacedDigit().foregroundStyle(Theme.overlay2)
+                                    }
+                                    Text(TextRules.apply(s.text, replacements: store.replacements)).textSelection(.enabled)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
-                                Text(TextRules.apply(s.text, replacements: store.replacements)).textSelection(.enabled)
-                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
+                        .frame(maxWidth: 720, alignment: .leading)
+                        .padding(18)
                     }
-                    .frame(maxWidth: 720, alignment: .leading)
-                    .padding(18)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.mantle, in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    // MARK: Tags
+
+    private func tagEditor(_ m: MeetingInfo) -> some View {
+        let suggestions = tagSuggestions(for: m)
+        return VStack(alignment: .leading, spacing: 4) {
+            FlowLayout(spacing: 6) {
+                ForEach(m.tags, id: \.self) { tag in
+                    HStack(spacing: 4) {
+                        Text(tag)
+                        Button { removeTag(tag, from: m) } label: { Image(systemName: "xmark").zfont(8, .bold) }
+                            .buttonStyle(.plain).foregroundStyle(Theme.overlay2).help("Remove tag")
+                    }
+                    .zfont(11)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Theme.surface0, in: Capsule())
+                }
+                if m.tags.count < MeetingTags.maxCount {
+                    HStack(spacing: 6) {
+                        TextField("", text: $tagDraft, prompt: placeholder("Add tag")).textFieldStyle(.plain).zfont(11)
+                            .frame(width: 80 * zoom)
+                            .focused($tagFocused)
+                            .onSubmit { addTag(tagHighlight.flatMap { suggestions.indices.contains($0) ? suggestions[$0] : nil } ?? tagDraft, to: m) }
+                            .onChange(of: tagDraft) { tagHighlight = nil; tagError = nil }
+                            .onKeyPress(.escape) { tagDraft = ""; tagError = nil; tagFocused = false; return .handled }
+                            .onKeyPress(.delete) {
+                                guard tagDraft.isEmpty, let last = m.tags.last else { return .ignored }
+                                removeTag(last, from: m)
+                                return .handled
+                            }
+                            .onKeyPress(.downArrow) {
+                                guard !suggestions.isEmpty else { return .ignored }
+                                tagHighlight = min((tagHighlight ?? -1) + 1, suggestions.count - 1)
+                                return .handled
+                            }
+                            .onKeyPress(.upArrow) {
+                                guard let h = tagHighlight else { return .ignored }
+                                tagHighlight = h > 0 ? h - 1 : nil
+                                return .handled
+                            }
+                            .onKeyPress(.tab) {
+                                guard let pick = tagHighlight.flatMap({ suggestions.indices.contains($0) ? suggestions[$0] : nil }) ?? suggestions.first else { return .ignored }
+                                addTag(pick, to: m)
+                                return .handled
+                            }
+                        KeyChip("t")
+                    }
+                }
+            }
+            if let tagError {
+                Text(tagError).zfont(11).foregroundStyle(Theme.red)
+            } else if tagFocused || !tagDraft.isEmpty, !suggestions.isEmpty {
+                FlowLayout(spacing: 6) {
+                    ForEach(suggestions.indices, id: \.self) { i in
+                        Button { addTag(suggestions[i], to: m) } label: {
+                            Text(suggestions[i]).zfont(11)
+                                .padding(.horizontal, 8).padding(.vertical, 2)
+                                .background(tagHighlight == i ? Theme.surface1 : Theme.surface0.opacity(0.5), in: Capsule())
+                        }
+                        .buttonStyle(.plain).foregroundStyle(Theme.subtext0)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Tags used on other meetings (most used first) and the defaults, minus what this meeting has,
+    /// with matches that start with the typed text ahead of ones that only contain it.
+    private func tagSuggestions(for m: MeetingInfo) -> [String] {
+        let used = store.tagUsage.map(\.tag)
+        let pool = (used + MeetingTags.defaults.filter { !used.contains($0) }).filter { !m.tags.contains($0) }
+        let typed = tagDraft.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !typed.isEmpty else { return Array(pool.prefix(6)) }
+        return Array((pool.filter { $0.hasPrefix(typed) } + pool.filter { !$0.hasPrefix(typed) && $0.contains(typed) }).prefix(6))
+    }
+
+    private func addTag(_ raw: String, to m: MeetingInfo) {
+        guard !raw.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        guard let tag = MeetingTags.clean(raw) else {
+            tagError = "Tags are at most \(MeetingTags.maxLength) characters."
+            return
+        }
+        tagDraft = ""
+        if !m.tags.contains(tag) { saveTags(m.tags + [tag], for: m) }
+        tagFocused = true
+    }
+
+    private func removeTag(_ tag: String, from m: MeetingInfo) {
+        saveTags(m.tags.filter { $0 != tag }, for: m)
+    }
+
+    private func saveTags(_ tags: [String], for m: MeetingInfo) {
+        do { try MeetingTags.write(tags, to: m.dir) } catch {
+            tagError = "Couldn't save the tags: \(error.localizedDescription)"
+            return
+        }
+        tagError = nil
+        store.refreshMeetings()
+        actions.syncNow()
+    }
+
+    // MARK: Summary
+
+    private func summarySection(_ summary: MeetingSummary) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button { summaryCollapsed.toggle() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: summaryCollapsed ? "chevron.right" : "chevron.down").zfont(10, .semibold).frame(width: 12)
+                    Text("Summary").zfont(13, .semibold)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if !summaryCollapsed {
+                VStack(alignment: .leading, spacing: 12) {
+                    bullets("About", summary.about)
+                    bullets("Decisions", summary.decisions)
+                    bullets("Next steps", summary.nextSteps.map { step in
+                        let line = step.who.map { "\($0): \(step.what)" } ?? step.what
+                        guard let deadline = step.deadline, !deadline.isEmpty else { return Text(line) }
+                        return Text("\(Text(line)) \(Text("until \(deadline)").foregroundStyle(Theme.overlay2))")
+                    })
+                    bullets("Open questions", summary.openQuestions)
+                    Text("Generated by \(summary.model) on \(summary.generatedDate?.formatted(date: .abbreviated, time: .shortened) ?? summary.generatedAt)")
+                        .zfont(11).foregroundStyle(Theme.overlay2)
+                }
+                .textSelection(.enabled)
+            }
+            Divider().overlay(Theme.surface0).padding(.top, 4)
+        }
+        .frame(maxWidth: 720, alignment: .leading)
+        .padding(.horizontal, 18).padding(.top, 18).padding(.bottom, 4)
+    }
+
+    private func bullets(_ title: String, _ items: [String]) -> some View { bullets(title, items.map { Text($0) }) }
+
+    @ViewBuilder private func bullets(_ title: String, _ items: [Text]) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).zfont(11, .semibold).foregroundStyle(Theme.subtext0)
+                ForEach(items.indices, id: \.self) { i in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("\u{2022}").foregroundStyle(Theme.overlay2)
+                        items[i].fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
         }
     }
 
@@ -720,6 +947,36 @@ private struct MeetingsPane: View {
     private func clock(_ seconds: Double) -> String {
         let t = Int(seconds)
         return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%02d:%02d", t / 60, t % 60)
+    }
+}
+
+/// Left to right, wrapping to a new row when the next item doesn't fit.
+private struct FlowLayout: Layout {
+    var spacing: CGFloat = 6
+
+    private func place(_ subviews: Subviews, width: CGFloat) -> (frames: [CGRect], size: CGSize) {
+        var frames: [CGRect] = []
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, widest: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width { x = 0; y += rowHeight + spacing; rowHeight = 0 }
+            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+            widest = max(widest, x - spacing)
+        }
+        return (frames, CGSize(width: widest, height: y + rowHeight))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        place(subviews, width: proposal.width ?? .infinity).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let frames = place(subviews, width: bounds.width).frames
+        for (view, frame) in zip(subviews, frames) {
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: .unspecified)
+        }
     }
 }
 
