@@ -53,6 +53,7 @@ struct TagEditor: View {
     @State private var tags: [String]
     @State private var draft = ""
     @State private var error: String?
+    @State private var invalid: String?
     @FocusState private var typing: Bool
 
     init(meeting: MeetingFolder) {
@@ -90,10 +91,15 @@ struct TagEditor: View {
                         .submitLabel(.done)
                         .disabled(full)
                         .onSubmit { add(draft) }
+                        .onChange(of: draft) { invalid = nil }
                 } header: {
                     Text("Tags")
                 } footer: {
-                    Text(full ? "A meeting can have up to \(MeetingTags.maxCount) tags." : "Swipe a tag to remove it.")
+                    if let invalid {
+                        Text(invalid).foregroundStyle(Theme.red)
+                    } else {
+                        Text(full ? "A meeting can have up to \(MeetingTags.maxCount) tags." : "Swipe a tag to remove it.")
+                    }
                 }
                 .listRowBackground(Theme.surface0)
                 if !full, !suggestions.isEmpty {
@@ -127,9 +133,14 @@ struct TagEditor: View {
     }
 
     private func add(_ raw: String) {
+        guard !full, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        // Kept in the field so the user can shorten it.
+        guard let tag = MeetingTags.clean(raw) else {
+            invalid = "Tags are at most \(MeetingTags.maxLength) characters."
+            return
+        }
         draft = ""
-        guard let tag = MeetingTags.clean(raw), !tags.contains(tag), !full else { return }
-        save(tags + [tag])
+        if !tags.contains(tag) { save(tags + [tag]) }
     }
 
     private func save(_ next: [String]) {
