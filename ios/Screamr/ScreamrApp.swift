@@ -189,6 +189,10 @@ struct MeetingView: View {
                     FlowLayout { ForEach(tags, id: \.self) { TagChip(tag: $0) } }
                 }
                 if let summary { SummaryCard(summary: summary) }
+                // Below the tags and summary rather than over them, so the Transcribe retry stays reachable.
+                if segments.isEmpty && (!tags.isEmpty || summary != nil) {
+                    status.frame(maxWidth: .infinity).padding(.top, 24)
+                }
                 ForEach(segments.indices, id: \.self) { i in
                     let s = segments[i]
                     VStack(alignment: .leading, spacing: 4) {
@@ -204,7 +208,7 @@ struct MeetingView: View {
             .padding()
         }
         .background(Theme.base)
-        .overlay { if segments.isEmpty && summary == nil { status } }
+        .overlay { if segments.isEmpty && tags.isEmpty && summary == nil { status } }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
