@@ -102,7 +102,7 @@ public struct ScreamrTools {
                             "description": "Transcript representation: 'text' (default, one '[HH:MM:SS] Speaker: words' line per segment) or structured 'segments' with start/end seconds.",
                         ],
                         "max_chars": ["type": "integer", "description": "Approximate size budget for the returned transcript (default 50000). When a long meeting does not fit, the result has truncated=true and next_offset to continue from."],
-                        "offset": ["type": "integer", "description": "Skip transcript segments before this index. Pass the next_offset of a truncated result to continue it with the same filters."],
+                        "offset": ["type": "integer", "description": "Skip transcript segments before this index (characters, for a legacy transcript returned as transcript_markdown). Pass the next_offset of a truncated result to continue it with the same filters."],
                         "speaker": ["type": "string", "description": "Optional speaker filter (case-insensitive substring) for returned segments."],
                         "from_second": ["type": "number", "description": "Optional start offset in seconds to slice returned segments."],
                         "to_second": ["type": "number", "description": "Optional end offset in seconds to slice returned segments."],
@@ -372,9 +372,13 @@ public struct ScreamrTools {
             }
             if allSegments.isEmpty, let md = data.transcriptMarkdown(for: meeting) {
                 // Keep raw markdown visible when a legacy transcript could not be parsed into segments,
-                // within the same budget; it has no segments to continue from.
-                outMarkdown = String(md.prefix(maxChars))
-                truncated = md.count > maxChars
+                // paged by characters within the same budget since there are no segments to count.
+                let page = md.dropFirst(offset).prefix(maxChars)
+                outMarkdown = String(page)
+                if offset + page.count < md.count {
+                    nextOffset = offset + page.count
+                    truncated = true
+                }
             }
         }
 
