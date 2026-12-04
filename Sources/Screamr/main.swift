@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import ScreamrCore
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)

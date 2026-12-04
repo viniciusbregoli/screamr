@@ -1,37 +1,54 @@
 import Foundation
 
 /// Merges diarized Scribe channels (mic = the user, system = the call) into one readable transcript.
-enum Transcript {
-    struct Word: Codable, Equatable {
-        let text: String
-        let start: Double?
-        let end: Double?
-        let type: String
-        let speaker_id: String?
+public enum Transcript {
+    public struct Word: Codable, Equatable {
+        public let text: String
+        public let start: Double?
+        public let end: Double?
+        public let type: String
+        public let speaker_id: String?
+
+        public init(text: String, start: Double?, end: Double?, type: String, speaker_id: String?) {
+            self.text = text
+            self.start = start
+            self.end = end
+            self.type = type
+            self.speaker_id = speaker_id
+        }
     }
 
-    struct Segment: Equatable {
-        let speakerID: String
-        var speaker: String
-        let start: Double
-        var end: Double
-        var text: String
+    public struct Segment: Equatable {
+        public let speakerID: String
+        public var speaker: String
+        public let start: Double
+        public var end: Double
+        public var text: String
         /// "mic" or "system", set by `merged`.
-        var channel = ""
+        public var channel = ""
+
+        public init(speakerID: String, speaker: String, start: Double, end: Double, text: String, channel: String = "") {
+            self.speakerID = speakerID
+            self.speaker = speaker
+            self.start = start
+            self.end = end
+            self.text = text
+            self.channel = channel
+        }
 
         /// Identifies this line for a per-line correction, e.g. "mic:12.34".
-        var lineKey: String { Transcript.lineKey(channel, start) }
+        public var lineKey: String { Transcript.lineKey(channel, start) }
     }
 
-    static func lineKey(_ channel: String, _ start: Double) -> String { "\(channel):\(String(format: "%.2f", start))" }
+    public static func lineKey(_ channel: String, _ start: Double) -> String { "\(channel):\(String(format: "%.2f", start))" }
 
     /// A pause this long starts a new segment, so replies from the other channel interleave in order.
-    static let pauseBreak = 1.0
+    public static let pauseBreak = 1.0
     /// Past this, even an unfinished sentence ends the line: the thought was dropped, not paused.
-    static let midSentencePause = 10.0
+    public static let midSentencePause = 10.0
 
     /// `name` maps (Scribe speaker id, its index within the channel, distinct speakers in the channel) to a label.
-    static func segments(_ words: [Word], name: (String, Int, Int) -> String) -> [Segment] {
+    public static func segments(_ words: [Word], name: (String, Int, Int) -> String) -> [Segment] {
         let spoken = words.filter { $0.type == "word" }
         let ids = speakerIDs(words)
         var out: [Segment] = []
@@ -50,17 +67,17 @@ enum Transcript {
         return out
     }
 
-    static func micName(_ id: String, _ i: Int, _ count: Int) -> String { count == 1 ? "You" : "Room \(i + 1)" }
-    static func systemName(_ id: String, _ i: Int, _ count: Int) -> String { "Speaker \(i + 1)" }
+    public static func micName(_ id: String, _ i: Int, _ count: Int) -> String { count == 1 ? "You" : "Room \(i + 1)" }
+    public static func systemName(_ id: String, _ i: Int, _ count: Int) -> String { "Speaker \(i + 1)" }
 
-    static func speakerIDs(_ words: [Word]) -> [String] {
+    public static func speakerIDs(_ words: [Word]) -> [String] {
         words.filter { $0.type == "word" }.compactMap(\.speaker_id).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
     }
 
     /// Every speaker's label, keyed "mic:speaker_0" / "system:speaker_1": `names` (recognized people) first,
     /// then the channel defaults. Saved as names.json so other devices show the same labels.
-    static func labels(mic: [Word], system: [Word], names: [String: String] = [:],
-                       micName: (String, Int, Int) -> String = micName) -> [String: String] {
+    public static func labels(mic: [Word], system: [Word], names: [String: String] = [:],
+                              micName: (String, Int, Int) -> String = micName) -> [String: String] {
         var out: [String: String] = [:]
         func add(_ channel: String, _ words: [Word], _ fallback: (String, Int, Int) -> String) {
             let ids = speakerIDs(words)
@@ -73,7 +90,7 @@ enum Transcript {
 
     /// Both channels as one conversation, in time order. A "line:<channel>:<start>" label overrides
     /// who said that one line (a correction made by hand when Scribe merged two voices).
-    static func merged(mic: [Word], system: [Word], labels: [String: String]) -> [Segment] {
+    public static func merged(mic: [Word], system: [Word], labels: [String: String]) -> [Segment] {
         func tag(_ segments: [Segment], _ channel: String) -> [Segment] {
             segments.map { s in
                 var s = s
@@ -89,7 +106,7 @@ enum Transcript {
 
     /// Joins a line a pause cut mid-sentence ("vai ser o-- [1.2 s] qual o trampo") back onto the speaker's
     /// previous line, as long as nobody else spoke in the gap. Same rule as joinUnfinished in server/metrics.mjs.
-    static func joinUnfinished(_ lines: [Segment]) -> [Segment] {
+    public static func joinUnfinished(_ lines: [Segment]) -> [Segment] {
         // The id too: the speaker menu reassigns "channel:speakerID", which must cover the whole line.
         let sameVoice = { (a: Segment, b: Segment) in a.channel == b.channel && a.speakerID == b.speakerID && a.speaker == b.speaker }
         var out: [Segment] = []
@@ -108,25 +125,31 @@ enum Transcript {
     }
 
     /// Scribe closes a sentence with one of these; a line that stops before one was cut by a pause for thought.
-    static func endsSentence(_ text: String) -> Bool {
+    public static func endsSentence(_ text: String) -> Bool {
         text.range(of: #"[.!?…]["'”»)\]]*$"#, options: .regularExpression) != nil
     }
 
     /// A stretch of the user's own speech, as listed in me.json.
-    struct Span: Codable, Equatable {
-        let channel: String
-        let start: Double
-        let end: Double
+    public struct Span: Codable, Equatable {
+        public let channel: String
+        public let start: Double
+        public let end: Double
+
+        public init(channel: String, start: Double, end: Double) {
+            self.channel = channel
+            self.start = start
+            self.end = end
+        }
     }
 
-    static func mySpans(in dir: URL) -> [Span]? {
+    public static func mySpans(in dir: URL) -> [Span]? {
         struct Me: Decodable { let spans: [Span] }
         return (try? JSONDecoder().decode(Me.self, from: Data(contentsOf: dir.appendingPathComponent("me.json"))))?.spans
     }
 
     /// Everyone else's lines without filler words; the user's stay verbatim, since those are the ones they study.
     /// Without me.json the user's lines are the "You" ones; with neither, nobody can be told apart and nothing changes.
-    static func tidied(_ lines: [Segment], me: [Span]?) -> [Segment] {
+    public static func tidied(_ lines: [Segment], me: [Span]?) -> [Segment] {
         // Empty spans mean the Mac matched no line to the user, so it says nothing about who they are.
         let me = me?.isEmpty == false ? me : nil
         // me.json is written from these same lines, so a span starts exactly where the user's line does;
@@ -145,12 +168,12 @@ enum Transcript {
 
     /// The fillers in server/lexicon/v1.json, with repeated letters collapsed ("hmm" is "hm"), plus "hã",
     /// the way Scribe spells "ãh" at the start of a sentence.
-    static let fillers: Set = ["uh", "uhm", "er", "erm", "hm", "hum", "ahn", "ãh", "hã", "uhu"]
+    public static let fillers: Set = ["uh", "uhm", "er", "erm", "hm", "hum", "ahn", "ãh", "hã", "uhu"]
     /// Words that are only fillers when set off by punctuation ("é," but not "isso é bom") or stretched ("ééé").
     /// "um" is here too: in Portuguese it is also the article ("um documento").
-    static let aloneFillers: Set = ["um", "é", "eh", "ah", "e"]
+    public static let aloneFillers: Set = ["um", "é", "eh", "ah", "e"]
 
-    static func withoutFillers(_ text: String) -> String {
+    public static func withoutFillers(_ text: String) -> String {
         var kept: [String] = []
         var capitalize = false
         for token in text.split(separator: " ").map(String.init) {
@@ -173,8 +196,8 @@ enum Transcript {
 
     /// `names` overrides labels for recognized people, keyed "mic:speaker_0" / "system:speaker_1".
     /// `me` (from me.json) marks the user's lines, the only ones that keep their fillers.
-    static func markdown(title: String, mic: [Word], system: [Word], names: [String: String] = [:], me: [Span]? = nil,
-                         fix: (String) -> String = { $0 }) -> String {
+    public static func markdown(title: String, mic: [Word], system: [Word], names: [String: String] = [:], me: [Span]? = nil,
+                                fix: (String) -> String = { $0 }) -> String {
         let lines = names.filter { $0.key.hasPrefix("line:") }
         let all = tidied(merged(mic: mic, system: system, labels: labels(mic: mic, system: system, names: names).merging(lines) { a, _ in a }), me: me)
         var md = "# \(title)\n\n"
@@ -185,33 +208,60 @@ enum Transcript {
         }
         return md
     }
+
+    /// Parses rendered markdown lines (`**[HH:MM:SS] Speaker:** text`) as a fallback for legacy meetings
+    /// that do not have saved word timings.
+    public static func parseMarkdown(_ markdown: String) -> [Segment] {
+        guard let regex = try? NSRegularExpression(pattern: #"^\*\*\[(\d{2,}):(\d{2}):(\d{2})\] (.+?):\*\* (.*)$"#) else { return [] }
+        var out: [Segment] = []
+        for rawLine in markdown.split(whereSeparator: \.isNewline) {
+            let line = String(rawLine)
+            let range = NSRange(line.startIndex..., in: line)
+            guard let match = regex.firstMatch(in: line, range: range),
+                  let hRange = Range(match.range(at: 1), in: line),
+                  let mRange = Range(match.range(at: 2), in: line),
+                  let sRange = Range(match.range(at: 3), in: line),
+                  let speakerRange = Range(match.range(at: 4), in: line),
+                  let textRange = Range(match.range(at: 5), in: line),
+                  // A bound on hours keeps a corrupt timestamp from overflowing here or in formatTimestamp.
+                  let h = Int(line[hRange]), h < 100_000, let m = Int(line[mRange]), let s = Int(line[sRange]) else { continue }
+            let start = Double(h * 3600 + m * 60 + s)
+            out.append(Segment(speakerID: "", speaker: String(line[speakerRange]), start: start, end: start, text: String(line[textRange])))
+        }
+        return out
+    }
+
+    public static func formatTimestamp(_ seconds: Double) -> String {
+        let t = max(0, Int(seconds))
+        return String(format: "%02d:%02d:%02d", t / 3600, t / 60 % 60, t % 60)
+    }
 }
 
 /// A meeting's own name, kept in title.txt so it syncs between devices like any other meeting file.
-enum MeetingTitle {
-    static let file = "title.txt"
-    static let maxLength = 120
+public enum MeetingTitle {
+    public static let file = "title.txt"
+    public static let maxLength = 120
 
     /// One line, trimmed, at most 120 characters. Empty means the meeting has no title.
-    static func clean(_ raw: String) -> String {
+    public static func clean(_ raw: String) -> String {
         String(raw.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces).prefix(maxLength))
             .trimmingCharacters(in: .whitespaces)
     }
 
-    static func read(_ dir: URL) -> String? {
+    public static func read(_ dir: URL) -> String? {
         let title = clean((try? String(contentsOf: dir.appendingPathComponent(file), encoding: .utf8)) ?? "")
         return title.isEmpty ? nil : title
     }
 
     /// Clearing writes an empty file instead of deleting it: sync never propagates a removed file,
     /// so another device would bring the old title back.
-    static func write(_ title: String, to dir: URL) throws {
+    public static func write(_ title: String, to dir: URL) throws {
         try clean(title).write(to: dir.appendingPathComponent(file), atomically: true, encoding: .utf8)
     }
 
     /// Swaps an existing transcript's "# heading" line. Only the heading: on the iPhone the transcript may
     /// come from the Mac, with names and both channels this device can't render again.
-    static func retitle(transcript url: URL, heading: String) throws {
+    public static func retitle(transcript url: URL, heading: String) throws {
         guard let md = try? String(contentsOf: url, encoding: .utf8), md.hasPrefix("# ") else { return }
         let rest = md.firstIndex(of: "\n").map { md[$0...] } ?? ""
         try ("# \(heading)" + rest).write(to: url, atomically: true, encoding: .utf8)

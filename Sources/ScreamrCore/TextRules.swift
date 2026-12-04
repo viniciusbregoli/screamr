@@ -3,8 +3,8 @@ import Foundation
 /// Client-side dictionary replacements and snippet expansion, applied after Scribe returns.
 /// Same approach as Wispr's findAndReplaceDictionaryWords: one case-insensitive, word-bounded
 /// regex over all phrases, longest first, in a single pass so an expansion is never re-matched.
-enum TextRules {
-    static func apply(_ text: String, replacements: [(from: String, to: String)], snippets: [(trigger: String, expansion: String)] = []) -> String {
+public enum TextRules {
+    public static func apply(_ text: String, replacements: [(from: String, to: String)], snippets: [(trigger: String, expansion: String)] = []) -> String {
         // A dictation that is only a snippet trigger becomes the expansion, dropping Scribe's punctuation.
         let bare = text.trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines)).lowercased()
         if !bare.isEmpty, let hit = snippets.first(where: { $0.trigger.lowercased() == bare }) { return hit.expansion }
@@ -30,7 +30,7 @@ enum TextRules {
 
     /// Scribe keeps ? and ! but drops the final period on statements, so back-to-back takes run together.
     /// Single words are left bare: they're usually names or search terms, not sentences.
-    static func endSentence(_ text: String) -> String {
+    public static func endSentence(_ text: String) -> String {
         guard let last = text.last, last.isLetter || last.isNumber, text.split(separator: " ").count > 1 else { return text }
         return text + "."
     }
@@ -38,7 +38,7 @@ enum TextRules {
     /// Spoken commands Scribe leaves as words. It already turns "comma", "period", "question mark",
     /// "vírgula" and "ponto final" into symbols on its own, and tells them apart from the plain words.
     /// "dois pontos" is left to Scribe too, since "ganhamos dois pontos" is just as likely.
-    static let commands: [(words: [String], symbol: String)] = [
+    public static let commands: [(words: [String], symbol: String)] = [
         (["new paragraph", "novo parágrafo"], "\n\n"),
         (["new line", "nova linha"], "\n"),
         (["semicolon", "ponto e vírgula"], ";"),
@@ -48,7 +48,7 @@ enum TextRules {
     ]
 
     /// Replaces spoken commands with their symbol, eating the comma or period Scribe tends to put around them.
-    static func spokenPunctuation(_ text: String) -> String {
+    public static func spokenPunctuation(_ text: String) -> String {
         var out = text
         for (words, symbol) in commands {
             let names = words.map(NSRegularExpression.escapedPattern).joined(separator: "|")

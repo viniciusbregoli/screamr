@@ -1,28 +1,5 @@
 import Foundation
-
-/// Someone screamr has heard in meetings, recognized by voice fingerprint across recordings.
-struct Person: Codable, Identifiable, Hashable {
-    var id = UUID()
-    /// Stable "Unknown N" label until the user names them.
-    var number: Int
-    var name = ""
-    /// Running mean of every fingerprint matched to this person (L2-normalized).
-    var voice: [Float]
-    var samples = 1
-    /// Meeting folder names, so the dashboard can say how often someone shows up.
-    var meetings: [String] = []
-    var lastSeen = Date()
-    var quote = ""
-    /// People merged into this one; their old meeting assignments still resolve here.
-    var mergedIDs: [UUID] = []
-    /// The user. Optional, like `prints`, so people saved before these existed still load.
-    var isMe: Bool?
-    /// The fingerprint each meeting contributed, so a correction can move it to the right person.
-    var prints: [String: [Float]]?
-
-    var displayName: String { name.isEmpty ? "Unknown \(number)" : name }
-    var isUnnamed: Bool { name.trimmingCharacters(in: .whitespaces).isEmpty && isMe != true }
-}
+import ScreamrCore
 
 enum PeopleMatcher {
     // ponytail: one global cutoff tuned on synthetic voices (same voice 0.05, similar voices 0.40+);

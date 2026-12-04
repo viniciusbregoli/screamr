@@ -8,6 +8,7 @@ app=build/Screamr.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp .build/release/Screamr "$app/Contents/MacOS/Screamr"
+cp .build/release/screamr-mcp "$app/Contents/MacOS/screamr-mcp"
 iconset=build/AppIcon.iconset
 mkdir -p "$iconset"
 for size in 16 32 128 256 512; do
@@ -37,6 +38,7 @@ PLIST
 # macOS ties Accessibility/Mic grants to the signature. An ad-hoc signature changes on every
 # build (so grants get lost); a real certificate keeps them. Override with SIGN_IDENTITY=...
 identity=${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development[^"]*\)".*/\1/p' | head -1)}
+codesign --force --sign "${identity:--}" "$app/Contents/MacOS/screamr-mcp"
 codesign --force --sign "${identity:--}" "$app"
 echo "Signed with ${identity:-ad-hoc signature}"
 echo "Built $app"

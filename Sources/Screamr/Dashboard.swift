@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import ApplicationServices
+import ScreamrCore
 import ServiceManagement
 import SwiftUI
 
