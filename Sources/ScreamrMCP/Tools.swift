@@ -98,9 +98,10 @@ public struct ScreamrTools {
                         "include_transcript": ["type": "boolean", "description": "Include transcript content (default true). Set false for metadata and summary only."],
                         "format": [
                             "type": "string",
-                            "enum": ["segments", "markdown", "both"],
-                            "description": "Transcript representation: structured 'segments' (default), rendered 'markdown', or 'both'.",
+                            "enum": ["text", "segments"],
+                            "description": "Transcript representation: 'text' (default, one '[HH:MM:SS] Speaker: words' line per segment) or structured 'segments' with start/end seconds.",
                         ],
+                        "max_chars": ["type": "integer", "description": "Approximate size budget for the returned transcript (default 50000). When a long meeting does not fit, the result has truncated=true and next_from_second to continue from."],
                         "speaker": ["type": "string", "description": "Optional speaker filter (case-insensitive substring) for returned segments."],
                         "from_second": ["type": "number", "description": "Optional start offset in seconds to slice returned segments."],
                         "to_second": ["type": "number", "description": "Optional end offset in seconds to slice returned segments."],
@@ -307,9 +308,13 @@ public struct ScreamrTools {
         }
 
         let includeTranscript = args["include_transcript"]?.boolValue ?? true
-        let format = args["format"]?.stringValue ?? "segments"
-        guard ["segments", "markdown", "both"].contains(format) else {
-            return .error("Invalid 'format': expected 'segments', 'markdown', or 'both'.")
+        let format = args["format"]?.stringValue ?? "text"
+        guard ["text", "segments"].contains(format) else {
+            return .error("Invalid 'format': expected 'text' or 'segments'.")
+        }
+        let maxChars = args["max_chars"]?.intValue ?? Self.transcriptBudget
+        guard maxChars > 0 else {
+            return .error("'max_chars' must be positive.")
         }
 
         let speakerFilter = args["speaker"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -322,8 +327,11 @@ public struct ScreamrTools {
         let allSegments = data.transcriptSegments(for: meeting)
         let duration = allSegments.map(\.end).max()
 
+        var outText: String?
         var outSegments: [TranscriptSegmentItem]?
         var outMarkdown: String?
+        var nextFromSecond: Double?
+        var returnedSegments: Int?
 
         if includeTranscript {
             let filtered = allSegments.filter { s in
@@ -332,12 +340,27 @@ public struct ScreamrTools {
                 if let t = toSecond, s.start > t { return false }
                 return true
             }
-            if format == "segments" || format == "both" {
-                outSegments = filtered.map(TranscriptSegmentItem.init)
+            // Claude Code cuts MCP results past roughly 25k tokens, and a long meeting is several
+            // times that, so stop at a segment boundary and say where to resume instead.
+            let wantsSegments = format == "segments"
+            var kept: [Transcript.Segment] = []
+            var used = 0
+            for segment in filtered {
+                let size = Self.line(segment).count + (wantsSegments ? 80 : 0)
+                if !kept.isEmpty, used + size > maxChars {
+                    nextFromSecond = segment.start
+                    break
+                }
+                kept.append(segment)
+                used += size
             }
-            if format == "markdown" || format == "both" {
-                outMarkdown = data.transcriptMarkdown(for: meeting)
-            } else if allSegments.isEmpty, let md = data.transcriptMarkdown(for: meeting) {
+            returnedSegments = kept.count
+            if wantsSegments {
+                outSegments = kept.map(TranscriptSegmentItem.init)
+            } else {
+                outText = kept.map(Self.line).joined(separator: "\n")
+            }
+            if allSegments.isEmpty, let md = data.transcriptMarkdown(for: meeting) {
                 // Keep raw markdown visible when a legacy transcript could not be parsed into segments.
                 outMarkdown = md
             }
@@ -356,7 +379,10 @@ public struct ScreamrTools {
             meta: MeetingMeta.read(meeting.dir),
             summary: meeting.summary,
             total_segments: allSegments.count,
-            returned_segments: outSegments?.count,
+            returned_segments: returnedSegments,
+            truncated: nextFromSecond == nil ? nil : true,
+            next_from_second: nextFromSecond,
+            transcript: outText,
             segments: outSegments,
             transcript_markdown: outMarkdown
         )
@@ -751,9 +777,16 @@ public struct ScreamrTools {
         return iso.string(from: date)
     }
 
+    private static let transcriptBudget = 50_000
+
+    private static func line(_ s: Transcript.Segment) -> String {
+        "[\(Transcript.formatTimestamp(s.start))] \(s.speaker): \(s.text)"
+    }
+
     private func encodeResult<T: Encodable>(_ payload: T) -> ToolResult {
         do {
-            return .ok(try JSONFormat.pretty(payload))
+            // Compact because agents read these, and indentation alone was a third of a long transcript.
+            return .ok(String(decoding: try JSONFormat.compact(payload), as: UTF8.self))
         } catch {
             return .error("Failed to encode response: \(error.localizedDescription)")
         }
@@ -793,6 +826,9 @@ private struct MeetingDetailPayload: Encodable {
     let summary: MeetingSummary?
     let total_segments: Int
     let returned_segments: Int?
+    let truncated: Bool?
+    let next_from_second: Double?
+    let transcript: String?
     let segments: [TranscriptSegmentItem]?
     let transcript_markdown: String?
 }
