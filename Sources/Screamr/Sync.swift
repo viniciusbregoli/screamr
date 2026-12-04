@@ -200,7 +200,7 @@ actor SyncEngine {
     static func syncs(_ name: String) -> Bool { !name.hasPrefix(".") && !localOnly.contains(name) }
 
     // ponytail: hashes every file on every run; cache by size and mtime if long meeting libraries make sync slow.
-    private func manifest(_ dir: URL) throws -> Manifest {
+    func manifest(_ dir: URL) throws -> Manifest {
         guard FileManager.default.fileExists(atPath: dir.path) else { return [:] }
         var out: Manifest = [:]
         for url in try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isRegularFileKey])

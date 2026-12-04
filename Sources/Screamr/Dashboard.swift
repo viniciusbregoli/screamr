@@ -60,6 +60,7 @@ struct Dashboard: View {
     @State private var renameRequested = false
     @State private var tagRequested = false
     @State private var copySummaryRequested = false
+    @State private var attachmentRequest: AttachmentRequest?
     @State private var tagFilter: String?
     @FocusState private var rootFocused: Bool
 
@@ -76,7 +77,8 @@ struct Dashboard: View {
                 switch pane {
                 case .home: HomePane(store: store, searchRequest: searchRequest)
                 case .meetings: MeetingsPane(store: store, actions: actions, renameRequested: $renameRequested, tagRequested: $tagRequested,
-                                                     copySummaryRequested: $copySummaryRequested, tagFilter: $tagFilter)
+                                                     copySummaryRequested: $copySummaryRequested, attachmentRequest: $attachmentRequest,
+                                                     tagFilter: $tagFilter)
                 case .people: PeoplePane(store: store)
                 case .dictionary:
                     PairEditor(items: $store.dictionary, first: \.phrase, second: \.replacement, make: DictionaryEntry.init,
@@ -240,6 +242,9 @@ struct Dashboard: View {
             PaletteCommand(title: "Rename meeting", hint: "⌘R") { pane = .meetings; renameRequested = true },
             PaletteCommand(title: "Tag meeting", hint: "t") { pane = .meetings; tagRequested = true },
             PaletteCommand(title: "Copy meeting summary", hint: "⇧⌘C") { pane = .meetings; copySummaryRequested = true },
+            PaletteCommand(title: "Attach documents to meeting", hint: "") { pane = .meetings; attachmentRequest = .attach },
+            PaletteCommand(title: "Open meeting attachment", hint: "") { pane = .meetings; attachmentRequest = .open },
+            PaletteCommand(title: "Remove meeting attachment", hint: "") { pane = .meetings; attachmentRequest = .remove },
             PaletteCommand(title: "Clear tag filter", hint: "") { tagFilter = nil },
             PaletteCommand(title: "Open meetings folder", hint: "") {
                 try? FileManager.default.createDirectory(at: Meeting.root, withIntermediateDirectories: true)
@@ -487,6 +492,9 @@ private struct AppIcon: View {
 
 // MARK: Meetings
 
+/// What the palette asks the meetings pane to do with the selected meeting's attachments.
+enum AttachmentRequest { case attach, open, remove }
+
 private struct MeetingsPane: View {
     @ObservedObject var store: Store
     let actions: DashboardActions
@@ -494,6 +502,7 @@ private struct MeetingsPane: View {
     @Binding var renameRequested: Bool
     @Binding var tagRequested: Bool
     @Binding var copySummaryRequested: Bool
+    @Binding var attachmentRequest: AttachmentRequest?
     @Binding var tagFilter: String?
     @State private var selection: MeetingInfo.ID?
     @State private var renaming = false
@@ -507,6 +516,12 @@ private struct MeetingsPane: View {
     @State private var tagSuggestionsHovered = false
     @AppStorage("summaryCollapsed") private var summaryCollapsed = false
     @State private var summaryCopied = false
+    @State private var dropTargeted = false
+    @State private var attachError: String?
+    /// Set while the palette's open or remove waits for the user to pick one of several attachments.
+    @State private var attachPick: AttachmentRequest?
+    @State private var attachHighlight = 0
+    @FocusState private var attachFocused: Bool
     /// Bumped after a correction, since a line fix rewrites files without changing the store.
     @State private var edits = 0
     @Environment(\.zoom) private var zoom
@@ -572,11 +587,16 @@ private struct MeetingsPane: View {
             consumeRenameRequest()
             consumeTagRequest()
             consumeCopySummaryRequest()
+            consumeAttachmentRequest()
         }
         .onChange(of: renameRequested) { consumeRenameRequest() }
         .onChange(of: tagRequested) { consumeTagRequest() }
         .onChange(of: copySummaryRequested) { consumeCopySummaryRequest() }
-        .onChange(of: selection) { renaming = false; renameError = nil; tagDraft = ""; tagError = nil; summaryCopied = false }
+        .onChange(of: attachmentRequest) { consumeAttachmentRequest() }
+        .onChange(of: selection) {
+            renaming = false; renameError = nil; tagDraft = ""; tagError = nil; summaryCopied = false
+            attachError = nil; attachPick = nil
+        }
         .onChange(of: tagFilter) { keepSelectionVisible() }
         .onChange(of: store.meetings) { dropStaleFilter(); keepSelectionVisible() }
     }
@@ -715,6 +735,7 @@ private struct MeetingsPane: View {
                     .help("Move to Trash")
             }
             tagEditor(m)
+            attachmentsSection(m)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if let summary = m.summary { summarySection(summary) }
@@ -745,6 +766,152 @@ private struct MeetingsPane: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.mantle, in: RoundedRectangle(cornerRadius: 10))
         }
+        .dropDestination(for: URL.self) { urls, _ in
+            let files = urls.filter(\.isFileURL)
+            attach(files, to: m)
+            return !files.isEmpty
+        } isTargeted: { dropTargeted = $0 }
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 10).fill(Theme.mauve.opacity(0.12))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.mauve, style: StrokeStyle(lineWidth: 2, dash: [6, 4])))
+                    .overlay(Text("Drop to attach to this meeting").zfont(15, .semibold).foregroundStyle(Theme.mauve))
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    // MARK: Attachments
+
+    private func attachmentsSection(_ m: MeetingInfo) -> some View {
+        let files = MeetingAttachments.list(m.dir)
+        return VStack(alignment: .leading, spacing: 4) {
+            if files.isEmpty {
+                Text("Drop documents here to attach them to this meeting.").zfont(11).foregroundStyle(Theme.overlay2)
+            } else {
+                if let pick = attachPick {
+                    Text("\(pick == .open ? "Open" : "Remove") which attachment? Press its number, or use the arrows and Return. Esc cancels.")
+                        .zfont(11).foregroundStyle(Theme.subtext0)
+                }
+                FlowLayout(spacing: 6) {
+                    ForEach(files.indices, id: \.self) { i in attachmentChip(files[i], index: i, in: m) }
+                }
+                .focusable(attachPick != nil)
+                .focusEffectDisabled()
+                .focused($attachFocused)
+                .onChange(of: attachFocused) { if !attachFocused { attachPick = nil } }
+                .onKeyPress(.escape) {
+                    guard attachPick != nil else { return .ignored }
+                    attachPick = nil
+                    return .handled
+                }
+                .onKeyPress(.downArrow) { moveAttachHighlight(1, count: files.count) }
+                .onKeyPress(.rightArrow) { moveAttachHighlight(1, count: files.count) }
+                .onKeyPress(.upArrow) { moveAttachHighlight(-1, count: files.count) }
+                .onKeyPress(.leftArrow) { moveAttachHighlight(-1, count: files.count) }
+                .onKeyPress(.return) {
+                    guard let pick = attachPick, files.indices.contains(attachHighlight) else { return .ignored }
+                    choose(pick, files[attachHighlight], in: m)
+                    return .handled
+                }
+                .onKeyPress(characters: .decimalDigits) { press in
+                    guard let pick = attachPick, let n = Int(press.characters), (1...files.count).contains(n) else { return .ignored }
+                    choose(pick, files[n - 1], in: m)
+                    return .handled
+                }
+            }
+            if let attachError { Text(attachError).zfont(11).foregroundStyle(Theme.red) }
+        }
+    }
+
+    private func attachmentChip(_ url: URL, index: Int, in m: MeetingInfo) -> some View {
+        let picking = attachPick != nil
+        let highlighted = picking && attachHighlight == index
+        return HStack(spacing: 4) {
+            if picking && index < 9 { KeyChip("\(index + 1)") }
+            Button { NSWorkspace.shared.open(url) } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "doc.text").zfont(10)
+                    Text(url.lastPathComponent).lineLimit(1).truncationMode(.middle).frame(maxWidth: 200 * zoom, alignment: .leading)
+                }
+            }
+            .buttonStyle(.plain).help("Open \(url.lastPathComponent)")
+            Button { removeAttachment(url, from: m) } label: { Image(systemName: "xmark").zfont(8, .bold) }
+                .buttonStyle(.plain).foregroundStyle(Theme.overlay2).help("Remove attachment")
+        }
+        .zfont(11)
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(highlighted ? Theme.surface1 : Theme.surface0, in: Capsule())
+        .overlay(Capsule().stroke(highlighted ? (attachPick == .remove ? Theme.red : Theme.mauve) : Color.clear, lineWidth: 1))
+        .contextMenu {
+            Button("Open") { NSWorkspace.shared.open(url) }
+            Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            Divider()
+            Button("Remove", role: .destructive) { removeAttachment(url, from: m) }
+        }
+    }
+
+    private func moveAttachHighlight(_ step: Int, count: Int) -> KeyPress.Result {
+        guard attachPick != nil else { return .ignored }
+        attachHighlight = min(max(attachHighlight + step, 0), count - 1)
+        return .handled
+    }
+
+    private func choose(_ action: AttachmentRequest, _ url: URL, in m: MeetingInfo) {
+        attachPick = nil
+        if action == .remove { removeAttachment(url, from: m) } else { NSWorkspace.shared.open(url) }
+    }
+
+    /// Runs after the palette sheet has dismissed and a freshly shown pane has built its detail view.
+    private func consumeAttachmentRequest() {
+        guard let request = attachmentRequest else { return }
+        attachmentRequest = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            guard let m = selected else { return }
+            if request == .attach { return chooseDocuments(for: m) }
+            let files = MeetingAttachments.list(m.dir)
+            if files.count == 1 { return choose(request, files[0], in: m) }
+            guard files.count > 1 else { return }
+            attachHighlight = 0
+            attachPick = request
+            attachFocused = true
+        }
+    }
+
+    /// The keyboard route to attaching, since dragging a file in needs a pointer.
+    private func chooseDocuments(for m: MeetingInfo) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.prompt = "Attach"
+        if panel.runModal() == .OK { attach(panel.urls, to: m) }
+    }
+
+    private func attach(_ files: [URL], to m: MeetingInfo) {
+        guard !files.isEmpty else { return }
+        do {
+            let result = try MeetingAttachments.add(files, to: m.dir)
+            attachError = result.failures.isEmpty ? nil : "Couldn't attach \(result.failures.joined(separator: "; "))"
+        } catch {
+            attachError = "Couldn't save the attachments text: \(error.localizedDescription)"
+        }
+        changedAttachments()
+    }
+
+    private func removeAttachment(_ url: URL, from m: MeetingInfo) {
+        do {
+            try MeetingAttachments.remove(url, from: m.dir)
+            attachError = nil
+        } catch {
+            attachError = "Couldn't remove \(url.lastPathComponent): \(error.localizedDescription)"
+        }
+        changedAttachments()
+    }
+
+    private func changedAttachments() {
+        edits += 1
+        store.refreshMeetings()
+        actions.syncNow()
     }
 
     // MARK: Tags
