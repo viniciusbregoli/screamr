@@ -499,6 +499,7 @@ private struct MeetingsPane: View {
     @State private var tagHighlight: Int?
     @State private var tagError: String?
     @FocusState private var tagFocused: Bool
+    @State private var tagSuggestionsHovered = false
     @AppStorage("summaryCollapsed") private var summaryCollapsed = false
     /// Bumped after a correction, since a line fix rewrites files without changing the store.
     @State private var edits = 0
@@ -782,7 +783,9 @@ private struct MeetingsPane: View {
             }
             if let tagError {
                 Text(tagError).zfont(11).foregroundStyle(Theme.red)
-            } else if tagFocused || !tagDraft.isEmpty, !suggestions.isEmpty {
+            } else if tagFocused || !tagDraft.isEmpty || tagSuggestionsHovered, !suggestions.isEmpty {
+                // Clicking a suggestion takes focus from the field on mouse-down; without the hover check
+                // the row would vanish before mouse-up and the click would never land.
                 FlowLayout(spacing: 6) {
                     ForEach(suggestions.indices, id: \.self) { i in
                         Button { addTag(suggestions[i], to: m) } label: {
@@ -793,6 +796,9 @@ private struct MeetingsPane: View {
                         .buttonStyle(.plain).foregroundStyle(Theme.subtext0)
                     }
                 }
+                .onHover { tagSuggestionsHovered = $0 }
+                // Removed under the pointer (last suggestion used), no exit event arrives.
+                .onDisappear { tagSuggestionsHovered = false }
             }
         }
     }
