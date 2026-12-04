@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Screamr
 
@@ -123,4 +124,10 @@ private func all(_: String) -> Bool { true }
     let next = SyncEngine.merge(base: state.base["m"]!, local: local, remote: theirs.merging(["summary.json": "s1"]) { $1 }, wants: all)
     #expect(next.merged == ["title.txt": "t1", "tags.json": "g2", "summary.json": "s1"])
     #expect(next.download == ["summary.json"])
+}
+
+@Test func summaryURLPercentEncodesMeetingIDsWithSpaces() {
+    let config = SyncEngine.Config(url: URL(string: "https://sync.example.test:8796")!, token: "tok")
+    let url = SyncEngine.summaryURL(for: "2026-12-04 10.15.00", config: config)
+    #expect(url.absoluteString == "https://sync.example.test:8796/meetings/2026-12-04%2010.15.00/summary")
 }

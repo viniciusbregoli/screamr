@@ -143,6 +143,7 @@ final class Store: ObservableObject {
     }
 
     static let syncFile = keyFile.deletingLastPathComponent().appendingPathComponent("sync.json")
+    static let openRouterKeyFile = keyFile.deletingLastPathComponent().appendingPathComponent("openrouter_api_key")
 
     /// Sync server URL and token, kept next to the API key and readable only by the user.
     static func syncConfig() -> SyncEngine.Config? {
@@ -167,6 +168,20 @@ final class Store: ObservableObject {
         guard FileManager.default.createFile(atPath: keyFile.path, contents: Data(key.trimmingCharacters(in: .whitespacesAndNewlines).utf8),
                                              attributes: [.posixPermissions: 0o600]) else {
             throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: keyFile.path])
+        }
+    }
+
+    static func openRouterAPIKey() -> String? {
+        if let env = ProcessInfo.processInfo.environment["OPENROUTER_API_KEY"], !env.isEmpty { return env }
+        let key = (try? String(contentsOf: openRouterKeyFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return key?.isEmpty == false ? key : nil
+    }
+
+    static func saveOpenRouterAPIKey(_ key: String) throws {
+        try FileManager.default.createDirectory(at: openRouterKeyFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard FileManager.default.createFile(atPath: openRouterKeyFile.path, contents: Data(key.trimmingCharacters(in: .whitespacesAndNewlines).utf8),
+                                             attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: openRouterKeyFile.path])
         }
     }
 

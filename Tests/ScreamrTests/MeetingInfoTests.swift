@@ -73,3 +73,27 @@ import Testing
     #expect(MeetingSummary.decode(Data(#"{"version": 1}"#.utf8)) == nil)
     #expect(MeetingSummary.decode(Data("[]".utf8)) == nil)
 }
+
+@Test func writingASummaryEncodesNullOptionalsAndRoundTrips() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let summary = MeetingSummary(
+        version: 1,
+        title: nil,
+        about: ["Weekly sync"],
+        decisions: [],
+        nextSteps: [.init(who: nil, what: "Follow up with design", deadline: nil)],
+        openQuestions: [],
+        model: "google/gemini-2.5-flash",
+        generatedAt: "2026-12-04T13:00:00Z"
+    )
+    try MeetingSummary.write(summary, to: dir)
+    let raw = try String(contentsOf: dir.appendingPathComponent(MeetingSummary.file), encoding: .utf8)
+    // Sync server's cleanSummary requires explicit null rather than omitted keys.
+    #expect(raw.contains("\"title\" : null"))
+    #expect(raw.contains("\"who\" : null"))
+    #expect(raw.contains("\"deadline\" : null"))
+    #expect(MeetingSummary.read(dir) == summary)
+}
