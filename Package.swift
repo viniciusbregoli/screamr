@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS("14.4")],
     products: [
         .executable(name: "Screamr", targets: ["Screamr"]),
+        .executable(name: "screamr-mcp", targets: ["ScreamrMCP"]),
     ],
     dependencies: [
         // On-device speaker embeddings (Core ML) for recognizing people across meetings.
@@ -21,6 +22,12 @@ let package = Package(
             name: "Screamr",
             dependencies: ["ScreamrCore", .product(name: "FluidAudio", package: "FluidAudio")],
             path: "Sources/Screamr",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .executableTarget(
+            name: "ScreamrMCP",
+            dependencies: ["ScreamrCore"],
+            path: "Sources/ScreamrMCP",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(name: "ScreamrTests", dependencies: ["Screamr", "ScreamrCore"]),
