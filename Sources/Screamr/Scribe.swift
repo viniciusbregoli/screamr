@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(ScreamrCore)
+import ScreamrCore
+#endif
 
 /// ElevenLabs Scribe batch transcription (POST /v1/speech-to-text).
 enum Scribe {

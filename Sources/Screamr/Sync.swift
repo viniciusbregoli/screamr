@@ -1,5 +1,8 @@
 import CryptoKit
 import Foundation
+#if canImport(ScreamrCore)
+import ScreamrCore
+#endif
 
 /// Two-way sync of meeting folders through the screamr sync server (server/server.mjs), shared by Mac and iPhone.
 /// A meeting is a record listing its files by SHA-256; the files themselves are uploaded once as blobs.

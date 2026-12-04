@@ -1,66 +1,10 @@
 import Foundation
-
-struct Dictation: Codable, Identifiable, Hashable {
-    var id = UUID()
-    let date: Date
-    let text: String
-    let app: String?
-    let seconds: Double
-    var words: Int { text.split(whereSeparator: \.isWhitespace).count }
-}
-
-/// A word Scribe should listen for. With a replacement, matches are also rewritten after transcription.
-struct DictionaryEntry: Codable, Identifiable, Hashable {
-    var id = UUID()
-    var phrase = ""
-    var replacement = ""
-}
-
-struct Snippet: Codable, Identifiable, Hashable {
-    var id = UUID()
-    var trigger = ""
-    var expansion = ""
-}
-
-struct MeetingInfo: Identifiable, Hashable {
-    var id: URL { dir }
-    let dir: URL
-    let title: String
-    /// The name the user gave it, if any; lists fall back to the recording date.
-    var name: String? { MeetingTitle.read(dir) }
-    /// Read once per refresh, since the list and the suggestions look at every meeting's tags on each redraw.
-    var tags: [String] = []
-    var summary: MeetingSummary? {
-        MeetingSummary.read(dir).flatMap { $0.isEmpty ? nil : $0 }
-    }
-    var transcript: URL? {
-        let url = dir.appendingPathComponent("transcript.md")
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
-    }
-
-    /// From the folder name: "yyyy-MM-dd HH.mm.ss", or without seconds for older meetings.
-    var date: Date? {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        for format in ["yyyy-MM-dd HH.mm.ss", "yyyy-MM-dd HH.mm"] {
-            f.dateFormat = format
-            if let d = f.date(from: dir.lastPathComponent) { return d }
-        }
-        return nil
-    }
-
-    /// Speaker labels as rendered, or empty before the first transcription.
-    var speakers: [String] {
-        let names = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: dir.appendingPathComponent("names.json")))) ?? [:]
-        return Array(Set(names.values)).sorted()
-    }
-}
+@_exported import ScreamrCore
 
 /// Everything the dashboard manages, persisted as JSON under Application Support/Screamr.
 final class Store: ObservableObject {
     static let shared = Store()
-    static let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Screamr", isDirectory: true)
+    static let root = ScreamrData.defaultRoot
     static let keyFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/screamr/api_key")
 
     // ponytail: whole-file JSON rewrites; move to SQLite if history grows past tens of thousands of entries.

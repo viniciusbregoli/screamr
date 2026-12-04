@@ -2,15 +2,15 @@ import Foundation
 
 /// A meeting's tags, kept in its folder's `tags.json` as a JSON array of strings. Edited on the Mac and the
 /// iPhone, synced like `title.txt`, and read (never written) by pdi-lab.
-enum MeetingTags {
-    static let file = "tags.json"
-    static let maxCount = 10
-    static let maxLength = 32
+public enum MeetingTags {
+    public static let file = "tags.json"
+    public static let maxCount = 10
+    public static let maxLength = 32
     /// Offered before the library has tags of its own.
-    static let defaults = ["checkpoint", "daily", "reunião", "1:1", "cliente", "review"]
+    public static let defaults = ["checkpoint", "daily", "reunião", "1:1", "cliente", "review"]
 
     /// One line, trimmed and lowercased, or nil when empty or longer than `maxLength` characters.
-    static func clean(_ raw: String) -> String? {
+    public static func clean(_ raw: String) -> String? {
         // Canonical composition, so "reunião" typed with a combining tilde is the same tag as the precomposed one.
         let tag = raw.split(whereSeparator: \.isNewline).joined(separator: " ")
             .trimmingCharacters(in: .whitespaces).lowercased().precomposedStringWithCanonicalMapping
@@ -18,7 +18,7 @@ enum MeetingTags {
     }
 
     /// Clean, unique (first one wins) and at most `maxCount`, in the given order.
-    static func normalize(_ tags: [String]) -> [String] {
+    public static func normalize(_ tags: [String]) -> [String] {
         var seen = Set<String>()
         var out: [String] = []
         for raw in tags {
@@ -30,12 +30,12 @@ enum MeetingTags {
     }
 
     /// The meeting's tags; none when the file is missing or isn't a JSON array of strings.
-    static func read(_ dir: URL) -> [String] {
+    public static func read(_ dir: URL) -> [String] {
         guard let data = try? Data(contentsOf: dir.appendingPathComponent(file)) else { return [] }
         return decode(data)
     }
 
-    static func decode(_ data: Data) -> [String] {
+    public static func decode(_ data: Data) -> [String] {
         // Lenient about the elements: a non-string drops only itself, not the meeting's other tags.
         guard let array = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else { return [] }
         return normalize(array.compactMap { $0 as? String })
@@ -43,7 +43,7 @@ enum MeetingTags {
 
     /// Removing the last tag writes `[]` instead of deleting the file: sync never propagates a removed file,
     /// so another device would bring the old tags back.
-    static func write(_ tags: [String], to dir: URL) throws {
+    public static func write(_ tags: [String], to dir: URL) throws {
         let data = try JSONSerialization.data(withJSONObject: normalize(tags), options: [.withoutEscapingSlashes])
         try data.write(to: dir.appendingPathComponent(file), options: .atomic)
     }
@@ -51,20 +51,26 @@ enum MeetingTags {
 
 /// A meeting's summary, stored in the folder's `summary.json`. Published to the sync server through
 /// `PUT /meetings/<id>/summary` (by pdi-lab or the Mac app); normal sync downloads it and never overwrites the server's copy.
-struct MeetingSummary: Codable, Equatable {
-    static let file = "summary.json"
-    static let maxBytes = 64 * 1024
+public struct MeetingSummary: Codable, Equatable {
+    public static let file = "summary.json"
+    public static let maxBytes = 64 * 1024
 
-    struct Step: Codable, Equatable {
-        var who: String?
-        var what: String
-        var deadline: String?
+    public struct Step: Codable, Equatable {
+        public var who: String?
+        public var what: String
+        public var deadline: String?
+
+        public init(who: String? = nil, what: String, deadline: String? = nil) {
+            self.who = who
+            self.what = what
+            self.deadline = deadline
+        }
 
         enum CodingKeys: String, CodingKey {
             case who, what, deadline
         }
 
-        func encode(to encoder: Encoder) throws {
+        public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(who, forKey: .who)
             try container.encode(what, forKey: .what)
@@ -72,14 +78,26 @@ struct MeetingSummary: Codable, Equatable {
         }
     }
 
-    var version: Int
-    var title: String?
-    var about: [String]
-    var decisions: [String]
-    var nextSteps: [Step]
-    var openQuestions: [String]
-    var model: String
-    var generatedAt: String
+    public var version: Int
+    public var title: String?
+    public var about: [String]
+    public var decisions: [String]
+    public var nextSteps: [Step]
+    public var openQuestions: [String]
+    public var model: String
+    public var generatedAt: String
+
+    public init(version: Int = 1, title: String? = nil, about: [String] = [], decisions: [String] = [],
+                nextSteps: [Step] = [], openQuestions: [String] = [], model: String, generatedAt: String) {
+        self.version = version
+        self.title = title
+        self.about = about
+        self.decisions = decisions
+        self.nextSteps = nextSteps
+        self.openQuestions = openQuestions
+        self.model = model
+        self.generatedAt = generatedAt
+    }
 
     enum CodingKeys: String, CodingKey {
         case version, title, about, decisions, model
@@ -89,7 +107,7 @@ struct MeetingSummary: Codable, Equatable {
     }
 
     /// Explicitly encodes `null` for `title` (and step optionals) to satisfy the sync server's summary contract.
-    func encode(to encoder: Encoder) throws {
+    public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(version, forKey: .version)
         try container.encode(title, forKey: .title)
@@ -102,7 +120,7 @@ struct MeetingSummary: Codable, Equatable {
     }
 
     /// Encoded JSON formatted like the sync server's stored blob.
-    func encoded() throws -> Data {
+    public func encoded() throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
         var data = try encoder.encode(self)
@@ -110,12 +128,12 @@ struct MeetingSummary: Codable, Equatable {
         return data
     }
 
-    static func write(_ summary: MeetingSummary, to dir: URL) throws {
+    public static func write(_ summary: MeetingSummary, to dir: URL) throws {
         try summary.encoded().write(to: dir.appendingPathComponent(file), options: .atomic)
     }
 
     /// When it was generated, if `generatedAt` is ISO 8601 (with or without fractional seconds).
-    var generatedDate: Date? {
+    public var generatedDate: Date? {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let date = formatter.date(from: generatedAt) { return date }
@@ -123,11 +141,11 @@ struct MeetingSummary: Codable, Equatable {
         return formatter.date(from: generatedAt)
     }
 
-    var isEmpty: Bool { about.isEmpty && decisions.isEmpty && nextSteps.isEmpty && openQuestions.isEmpty }
+    public var isEmpty: Bool { about.isEmpty && decisions.isEmpty && nextSteps.isEmpty && openQuestions.isEmpty }
 
     /// The summary as text to paste elsewhere: a heading per non-empty section and "- " bullets,
     /// which reads fine as plain text and renders as a list in Markdown, Slack and Notion.
-    var copyText: String {
+    public var copyText: String {
         let steps = nextSteps.map { step in
             let line = step.who.map { "\($0): \(step.what)" } ?? step.what
             guard let deadline = step.deadline, !deadline.isEmpty else { return line }
@@ -140,12 +158,12 @@ struct MeetingSummary: Codable, Equatable {
     }
 
     /// Nil when missing, unreadable, or a version this build doesn't know.
-    static func read(_ dir: URL) -> MeetingSummary? {
+    public static func read(_ dir: URL) -> MeetingSummary? {
         guard let data = try? Data(contentsOf: dir.appendingPathComponent(file)) else { return nil }
         return decode(data)
     }
 
-    static func decode(_ data: Data) -> MeetingSummary? {
+    public static func decode(_ data: Data) -> MeetingSummary? {
         guard let summary = try? JSONDecoder().decode(MeetingSummary.self, from: data), summary.version == 1 else { return nil }
         return summary
     }

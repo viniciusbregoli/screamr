@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import ScreamrCore
 
 /// One meeting: mic and system audio recorded to separate files, transcribed per channel on stop.
 /// Keeping the channels apart (as Wispr does) means the mic is always "You" and only the call is diarized.
