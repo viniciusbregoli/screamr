@@ -50,3 +50,34 @@ private func unit(_ v: [Float]) -> [Float] { VoicePrinter.mean([v]) }
     #expect(p.samples == 1)
     #expect(p.voice == unit([1, 0]))
 }
+
+@MainActor
+@Test func reassigningAnUnnamedPersonsOnlyMeetingForgetsThem() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = Store(dir: root)
+    let meeting = "2026-12-03 14.00.00"
+    let dir = root.appendingPathComponent("Meetings/\(meeting)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+    let rodrigo = Person(number: 1, name: "Rodrigo", voice: unit([1, 0]), meetings: [])
+    let unknown = Person(number: 2, voice: unit([0, 1]), meetings: [meeting], prints: [meeting: unit([0, 1])])
+    let lineOnly = Person(number: 3, voice: [], samples: 0, meetings: [meeting])
+    store.people = [rodrigo, unknown, lineOnly]
+
+    let w = { (text: String, id: String, start: Double) in Transcript.Word(text: text, start: start, end: start + 0.5, type: "word", speaker_id: id) }
+    let words = [w("Oi", "speaker_0", 0), w("Tudo", "speaker_0", 5)]
+    try JSONEncoder().encode(words).write(to: dir.appendingPathComponent("system.words.json"))
+    try JSONEncoder().encode(["system:speaker_0": unknown.id]).write(to: dir.appendingPathComponent("speakers.json"))
+    try JSONEncoder().encode([Transcript.lineKey("system", 5): lineOnly.id]).write(to: dir.appendingPathComponent("lines.json"))
+
+    // Moving the speaker away from Unknown 2 forgets Unknown 2 and hands its print to Rodrigo.
+    try await Meeting.assign(dir: dir, title: "T", speaker: "system:speaker_0", to: rodrigo.id, store: store)
+    #expect(!store.people.contains { $0.id == unknown.id })
+    #expect(store.people.first { $0.id == rodrigo.id }?.meetings == [meeting])
+    #expect(store.people.first { $0.id == rodrigo.id }?.prints?[meeting] != nil)
+
+    // Reverting the line correction forgets the unnamed person who only appeared on that line.
+    try Meeting.assign(dir: dir, title: "T", line: Transcript.lineKey("system", 5), to: nil, store: store)
+    #expect(store.people.map(\.id) == [rodrigo.id])
+}

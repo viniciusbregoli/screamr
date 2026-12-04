@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Screamr
 
@@ -56,4 +57,44 @@ private func unit(_ v: [Float]) -> [Float] { VoicePrinter.mean([v]) }
 @Test func excerptsEndOnWordBoundary() {
     #expect(Meeting.excerpt("short") == "short")
     #expect(Meeting.excerpt("alpha beta gamma", limit: 12) == "alpha beta\u{2026}")
+}
+
+@Test func pruningDropsDeletedMeetingsAndForgetsOrphanedUnknowns() {
+    let gone = Person(number: 1, voice: unit([1, 0]), meetings: ["deleted"])
+    let zero = Person(number: 2, voice: unit([0, 1]), meetings: [])
+    let partial = Person(number: 3, voice: unit([1, 1]), meetings: ["deleted", "kept"])
+    let named = Person(number: 4, name: "Rodrigo", voice: unit([1, 0]), meetings: ["deleted"])
+    let me = Person(number: 5, voice: unit([0, 1]), meetings: ["deleted"], isMe: true)
+
+    let pruned = PeopleMatcher.prune([gone, zero, partial, named, me], keeping: ["kept"])
+    #expect(pruned.map(\.number) == [3, 4, 5])
+    #expect(pruned[0].meetings == ["kept"])
+    #expect(pruned[1].meetings.isEmpty)
+    #expect(pruned[1].voice == named.voice)
+    #expect(pruned[2].meetings.isEmpty)
+}
+
+@Test func refreshingMeetingsPrunesOrphanedUnknownsFromStore() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let keptDir = root.appendingPathComponent("Meetings/2026-12-01 10.00.00")
+    try FileManager.default.createDirectory(at: keptDir, withIntermediateDirectories: true)
+
+    let stale = Person(number: 1, voice: unit([1, 0]), meetings: ["2026-11-01 10.00.00"])
+    let active = Person(number: 2, voice: unit([0, 1]), meetings: ["2026-11-01 10.00.00", "2026-12-01 10.00.00"])
+    let named = Person(number: 3, name: "Ana", voice: unit([1, 1]), meetings: ["2026-12-01 10.00.00"])
+    try JSONEncoder().encode([stale, active, named]).write(to: root.appendingPathComponent("people.json"))
+
+    let store = Store(dir: root)
+    #expect(store.people.map(\.number) == [2, 3])
+    #expect(store.people[0].meetings == ["2026-12-01 10.00.00"])
+
+    // Deleting the remaining meeting removes the now-orphaned unknown, while keeping Ana.
+    try FileManager.default.removeItem(at: keptDir)
+    store.refreshMeetings()
+    #expect(store.people.map(\.number) == [3])
+    #expect(store.people[0].meetings.isEmpty)
+
+    let saved = try JSONDecoder().decode([Person].self, from: Data(contentsOf: root.appendingPathComponent("people.json")))
+    #expect(saved.map(\.number) == [3])
 }
