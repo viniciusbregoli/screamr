@@ -87,6 +87,20 @@ struct MeetingSummary: Codable, Equatable {
 
     var isEmpty: Bool { about.isEmpty && decisions.isEmpty && nextSteps.isEmpty && openQuestions.isEmpty }
 
+    /// The summary as text to paste elsewhere: a heading per non-empty section and "- " bullets,
+    /// which reads fine as plain text and renders as a list in Markdown, Slack and Notion.
+    var copyText: String {
+        let steps = nextSteps.map { step in
+            let line = step.who.map { "\($0): \(step.what)" } ?? step.what
+            guard let deadline = step.deadline, !deadline.isEmpty else { return line }
+            return "\(line) (until \(deadline))"
+        }
+        return [("About", about), ("Decisions", decisions), ("Next steps", steps), ("Open questions", openQuestions)]
+            .filter { !$0.1.isEmpty }
+            .map { title, items in ([title] + items.map { "- \($0)" }).joined(separator: "\n") }
+            .joined(separator: "\n\n")
+    }
+
     /// Nil when missing, unreadable, or a version this build doesn't know.
     static func read(_ dir: URL) -> MeetingSummary? {
         guard let data = try? Data(contentsOf: dir.appendingPathComponent(file)) else { return nil }

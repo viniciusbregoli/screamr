@@ -41,6 +41,7 @@ let shortcutList: [(keys: String, action: String)] = [
     ("⌘N", "Add a word or snippet"),
     ("⌘R", "Rename the selected meeting"),
     ("t", "Tag the selected meeting"),
+    ("⇧⌘C", "Copy the selected meeting's summary"),
     ("?", "Show shortcuts"),
     ("⌘+ / ⌘- / ⌘0", "Zoom in, out, reset"),
     ("Esc", "Close palette, help, or this window"),
@@ -58,6 +59,7 @@ struct Dashboard: View {
     @State private var searchRequest = 0
     @State private var renameRequested = false
     @State private var tagRequested = false
+    @State private var copySummaryRequested = false
     @State private var tagFilter: String?
     @FocusState private var rootFocused: Bool
 
@@ -73,7 +75,8 @@ struct Dashboard: View {
             Group {
                 switch pane {
                 case .home: HomePane(store: store, searchRequest: searchRequest)
-                case .meetings: MeetingsPane(store: store, actions: actions, renameRequested: $renameRequested, tagRequested: $tagRequested, tagFilter: $tagFilter)
+                case .meetings: MeetingsPane(store: store, actions: actions, renameRequested: $renameRequested, tagRequested: $tagRequested,
+                                                     copySummaryRequested: $copySummaryRequested, tagFilter: $tagFilter)
                 case .people: PeoplePane(store: store)
                 case .dictionary:
                     PairEditor(items: $store.dictionary, first: \.phrase, second: \.replacement, make: DictionaryEntry.init,
@@ -236,6 +239,7 @@ struct Dashboard: View {
             PaletteCommand(title: "Search dictation history", hint: "/") { pane = .home; searchRequest += 1 },
             PaletteCommand(title: "Rename meeting", hint: "⌘R") { pane = .meetings; renameRequested = true },
             PaletteCommand(title: "Tag meeting", hint: "t") { pane = .meetings; tagRequested = true },
+            PaletteCommand(title: "Copy meeting summary", hint: "⇧⌘C") { pane = .meetings; copySummaryRequested = true },
             PaletteCommand(title: "Clear tag filter", hint: "") { tagFilter = nil },
             PaletteCommand(title: "Open meetings folder", hint: "") {
                 try? FileManager.default.createDirectory(at: Meeting.root, withIntermediateDirectories: true)
@@ -489,6 +493,7 @@ private struct MeetingsPane: View {
     /// A flag rather than a counter: the palette can open this pane fresh, and it has to consume the request on appear.
     @Binding var renameRequested: Bool
     @Binding var tagRequested: Bool
+    @Binding var copySummaryRequested: Bool
     @Binding var tagFilter: String?
     @State private var selection: MeetingInfo.ID?
     @State private var renaming = false
@@ -500,6 +505,7 @@ private struct MeetingsPane: View {
     @State private var tagError: String?
     @FocusState private var tagFocused: Bool
     @AppStorage("summaryCollapsed") private var summaryCollapsed = false
+    @State private var summaryCopied = false
     /// Bumped after a correction, since a line fix rewrites files without changing the store.
     @State private var edits = 0
     @Environment(\.zoom) private var zoom
@@ -564,10 +570,12 @@ private struct MeetingsPane: View {
             selection = selection ?? visibleMeetings.first?.id
             consumeRenameRequest()
             consumeTagRequest()
+            consumeCopySummaryRequest()
         }
         .onChange(of: renameRequested) { consumeRenameRequest() }
         .onChange(of: tagRequested) { consumeTagRequest() }
-        .onChange(of: selection) { renaming = false; renameError = nil; tagDraft = ""; tagError = nil }
+        .onChange(of: copySummaryRequested) { consumeCopySummaryRequest() }
+        .onChange(of: selection) { renaming = false; renameError = nil; tagDraft = ""; tagError = nil; summaryCopied = false }
         .onChange(of: tagFilter) { keepSelectionVisible() }
         .onChange(of: store.meetings) { dropStaleFilter(); keepSelectionVisible() }
     }
@@ -614,6 +622,12 @@ private struct MeetingsPane: View {
             if tags.count > 3 { Text("+\(tags.count - 3)").zfont(10).foregroundStyle(Theme.overlay2) }
         }
         .clipped()
+    }
+
+    private func consumeCopySummaryRequest() {
+        guard copySummaryRequested else { return }
+        copySummaryRequested = false
+        if let summary = selected?.summary { copySummary(summary) }
     }
 
     private func consumeRenameRequest() {
@@ -836,14 +850,26 @@ private struct MeetingsPane: View {
 
     private func summarySection(_ summary: MeetingSummary) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Button { summaryCollapsed.toggle() } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: summaryCollapsed ? "chevron.right" : "chevron.down").zfont(10, .semibold).frame(width: 12)
-                    Text("Summary").zfont(13, .semibold)
+            HStack {
+                Button { summaryCollapsed.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: summaryCollapsed ? "chevron.right" : "chevron.down").zfont(10, .semibold).frame(width: 12)
+                        Text("Summary").zfont(13, .semibold)
+                    }
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                Spacer()
+                Button { copySummary(summary) } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: summaryCopied ? "checkmark" : "doc.on.doc")
+                        Text(summaryCopied ? "Copied" : "Copy")
+                        KeyChip("⇧⌘C")
+                    }
+                }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+                .help("Copy the summary as text")
             }
-            .buttonStyle(.plain)
             if !summaryCollapsed {
                 VStack(alignment: .leading, spacing: 12) {
                     bullets("About", summary.about)
@@ -863,6 +889,13 @@ private struct MeetingsPane: View {
         }
         .frame(maxWidth: 720, alignment: .leading)
         .padding(.horizontal, 18).padding(.top, 18).padding(.bottom, 4)
+    }
+
+    private func copySummary(_ summary: MeetingSummary) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(summary.copyText, forType: .string)
+        summaryCopied = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { summaryCopied = false }
     }
 
     private func bullets(_ title: String, _ items: [String]) -> some View { bullets(title, items.map { Text($0) }) }
