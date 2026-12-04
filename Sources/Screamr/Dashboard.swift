@@ -783,7 +783,7 @@ private struct MeetingsPane: View {
             }
             if let tagError {
                 Text(tagError).zfont(11).foregroundStyle(Theme.red)
-            } else if tagFocused || !tagDraft.isEmpty || tagSuggestionsHovered, !suggestions.isEmpty {
+            } else if m.tags.count < MeetingTags.maxCount, tagFocused || !tagDraft.isEmpty || tagSuggestionsHovered, !suggestions.isEmpty {
                 // Clicking a suggestion takes focus from the field on mouse-down; without the hover check
                 // the row would vanish before mouse-up and the click would never land.
                 FlowLayout(spacing: 6) {
