@@ -368,6 +368,9 @@ private func callTool(_ server: MCPServer, name: String, arguments: [String: JSO
     let prose = try callTool(server, name: "get_meeting", arguments: ["id": "2026-10-11 11.00", "max_chars": 9])
     #expect(prose.payload?["transcript_markdown"] == .string("Notes wit"))
     #expect(prose.payload?["truncated"] == .bool(true))
+    #expect(prose.payload?["next_offset"] == .int(9))
+    let rest = try callTool(server, name: "get_meeting", arguments: ["id": "2026-10-11 11.00", "max_chars": 9, "offset": 9])
+    #expect(rest.payload?["transcript_markdown"] == .string("hout any "))
 }
 
 @Test func continuingPastAnOverlappingSegmentDoesNotReplayIt() throws {
