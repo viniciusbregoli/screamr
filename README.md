@@ -87,7 +87,7 @@ Backups: the data folder sits under `~/services`, which the nightly restic job a
 Read-only tools (enabled by default):
 
 - `list_meetings`: list meetings newest first (date, title, speakers, tags, summary/video availability), filtered by `tag`, `speaker`, `from`/`to` date, or `query`.
-- `get_meeting`: fetch one meeting by `id` with its transcript (speaker names and timestamps, structured segments and/or markdown), `summary`, `tags`, and `meta`.
+- `get_meeting`: fetch one meeting by `id` with its transcript as `[HH:MM:SS] Speaker: text` lines (or structured `segments`), `summary`, `tags`, and `meta`. A transcript longer than `max_chars` (default 50000) stops at a segment boundary and returns `next_from_second` to continue from, so results stay under Claude Code's MCP output limit.
 - `search_transcripts`: search across transcripts with surrounding context lines, filtered by `tag`, `speaker`, or date range.
 - `list_people`: list recognized people with display name, meeting counts, meeting IDs, last seen date, and sample quote (voice embeddings are omitted).
 - `list_dictations`: list or search Fn dictation history by `query`, target `app`, or date range.
