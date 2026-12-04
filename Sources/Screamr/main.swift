@@ -317,6 +317,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.transcribe(m, includeSystem: FileManager.default.fileExists(atPath: system.path), openWhenDone: false)
             },
             syncNow: { [weak self] in self?.syncNow() },
+            publishSummary: { [weak self] m, summary in self?.publishSummary(m, summary) },
             meetingDeleted: { [weak self] m in
                 guard let self else { return }
                 Task { @MainActor in
@@ -352,6 +353,39 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 store.refreshMeetings()
                 store.syncStatus = "Synced at \(Date().formatted(date: .omitted, time: .shortened))"
             } catch {
+                store.syncStatus = "Sync failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Publishes a locally generated summary via `PUT /meetings/<id>/summary` so the sync server owns it
+    /// and distributes it to the iPhone instead of overwriting it on the next sync.
+    private func publishSummary(_ m: MeetingInfo, _ summary: MeetingSummary) {
+        guard let config = Store.syncConfig() else { return }
+        let id = m.dir.lastPathComponent
+        Task { @MainActor in
+            do {
+                let data = try summary.encoded()
+                guard data.count <= MeetingSummary.maxBytes else {
+                    NSLog("screamr: summary for %@ exceeds %d bytes, keeping locally", id, MeetingSummary.maxBytes)
+                    return
+                }
+                if try await syncEngine.publishSummary(data, for: id, config: config) {
+                    syncNow()
+                    return
+                }
+                guard !syncing else { return }
+                syncing = true
+                defer { syncing = false }
+                let skip = Set([meeting?.dir.lastPathComponent, transcribingDir].compactMap { $0 })
+                _ = try await syncEngine.run(config, skip: skip)
+                if try await syncEngine.publishSummary(data, for: id, config: config) {
+                    _ = try await syncEngine.run(config, skip: skip)
+                }
+                store.refreshMeetings()
+                store.syncStatus = "Synced at \(Date().formatted(date: .omitted, time: .shortened))"
+            } catch {
+                NSLog("screamr: publishing summary failed, %@", error.localizedDescription)
                 store.syncStatus = "Sync failed: \(error.localizedDescription)"
             }
         }

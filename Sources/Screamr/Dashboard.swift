@@ -25,6 +25,7 @@ struct DashboardActions {
     var importRecording: () -> Void = {}
     let retranscribe: (MeetingInfo) -> Void
     var syncNow: () -> Void = {}
+    var publishSummary: (MeetingInfo, MeetingSummary) -> Void = { _, _ in }
     var meetingDeleted: (MeetingInfo) -> Void = { _ in }
 }
 
@@ -58,6 +59,8 @@ struct Dashboard: View {
     @State private var help = false
     @State private var searchRequest = 0
     @State private var renameRequested = false
+    @State private var generateTitleRequested = false
+    @State private var generateSummaryRequested = false
     @State private var tagRequested = false
     @State private var copySummaryRequested = false
     @State private var attachmentRequest: AttachmentRequest?
@@ -76,9 +79,11 @@ struct Dashboard: View {
             Group {
                 switch pane {
                 case .home: HomePane(store: store, searchRequest: searchRequest)
-                case .meetings: MeetingsPane(store: store, actions: actions, renameRequested: $renameRequested, tagRequested: $tagRequested,
-                                                     copySummaryRequested: $copySummaryRequested, attachmentRequest: $attachmentRequest,
-                                                     tagFilter: $tagFilter)
+                case .meetings:
+                    MeetingsPane(store: store, actions: actions, renameRequested: $renameRequested,
+                                 generateTitleRequested: $generateTitleRequested, generateSummaryRequested: $generateSummaryRequested,
+                                 tagRequested: $tagRequested, copySummaryRequested: $copySummaryRequested,
+                                 attachmentRequest: $attachmentRequest, tagFilter: $tagFilter, openSettings: { pane = .settings })
                 case .people: PeoplePane(store: store)
                 case .dictionary:
                     PairEditor(items: $store.dictionary, first: \.phrase, second: \.replacement, make: DictionaryEntry.init,
@@ -240,6 +245,8 @@ struct Dashboard: View {
             PaletteCommand(title: "Import a recording", hint: "⌘I") { pane = .meetings; actions.importRecording() },
             PaletteCommand(title: "Search dictation history", hint: "/") { pane = .home; searchRequest += 1 },
             PaletteCommand(title: "Rename meeting", hint: "⌘R") { pane = .meetings; renameRequested = true },
+            PaletteCommand(title: "Auto-generate meeting title", hint: "") { pane = .meetings; generateTitleRequested = true },
+            PaletteCommand(title: "Generate meeting summary", hint: "") { pane = .meetings; generateSummaryRequested = true },
             PaletteCommand(title: "Tag meeting", hint: "t") { pane = .meetings; tagRequested = true },
             PaletteCommand(title: "Copy meeting summary", hint: "⇧⌘C") { pane = .meetings; copySummaryRequested = true },
             PaletteCommand(title: "Attach documents to meeting", hint: "") { pane = .meetings; attachmentRequest = .attach },
@@ -500,15 +507,21 @@ private struct MeetingsPane: View {
     let actions: DashboardActions
     /// A flag rather than a counter: the palette can open this pane fresh, and it has to consume the request on appear.
     @Binding var renameRequested: Bool
+    @Binding var generateTitleRequested: Bool
+    @Binding var generateSummaryRequested: Bool
     @Binding var tagRequested: Bool
     @Binding var copySummaryRequested: Bool
     @Binding var attachmentRequest: AttachmentRequest?
     @Binding var tagFilter: String?
+    var openSettings: () -> Void = {}
     @State private var selection: MeetingInfo.ID?
     @State private var renaming = false
     @State private var draft = ""
     @State private var renameError: String?
     @FocusState private var titleFocused: Bool
+    @State private var titling: Set<MeetingInfo.ID> = []
+    @State private var summarizing: Set<MeetingInfo.ID> = []
+    @State private var llmErrors: [MeetingInfo.ID: (message: String, missingKey: Bool)] = [:]
     @State private var tagDraft = ""
     @State private var tagHighlight: Int?
     @State private var tagError: String?
@@ -585,11 +598,15 @@ private struct MeetingsPane: View {
             dropStaleFilter()
             selection = selection ?? visibleMeetings.first?.id
             consumeRenameRequest()
+            consumeGenerateTitleRequest()
+            consumeGenerateSummaryRequest()
             consumeTagRequest()
             consumeCopySummaryRequest()
             consumeAttachmentRequest()
         }
         .onChange(of: renameRequested) { consumeRenameRequest() }
+        .onChange(of: generateTitleRequested) { consumeGenerateTitleRequest() }
+        .onChange(of: generateSummaryRequested) { consumeGenerateSummaryRequest() }
         .onChange(of: tagRequested) { consumeTagRequest() }
         .onChange(of: copySummaryRequested) { consumeCopySummaryRequest() }
         .onChange(of: attachmentRequest) { consumeAttachmentRequest() }
@@ -657,6 +674,18 @@ private struct MeetingsPane: View {
         startRename()
     }
 
+    private func consumeGenerateTitleRequest() {
+        guard generateTitleRequested else { return }
+        generateTitleRequested = false
+        if let m = selected { generateTitle(m) }
+    }
+
+    private func consumeGenerateSummaryRequest() {
+        guard generateSummaryRequested else { return }
+        generateSummaryRequested = false
+        if let m = selected { generateSummary(m) }
+    }
+
     private func startRename() {
         guard let m = selected else { return }
         draft = m.name ?? ""
@@ -673,9 +702,81 @@ private struct MeetingsPane: View {
         }
         renaming = false
         renameError = nil
-        _ = try? Meeting.render(dir: m.dir, title: m.title, store: store)
+        updateTranscriptHeading(for: m, heading: MeetingTitle.read(m.dir) ?? m.title)
+        edits += 1
         store.refreshMeetings()
         actions.syncNow()
+    }
+
+    private func updateTranscriptHeading(for m: MeetingInfo, heading: String) {
+        let hasWords = !Meeting.loadWords(m.dir, "mic").isEmpty || !Meeting.loadWords(m.dir, "system").isEmpty
+        if hasWords {
+            _ = try? Meeting.render(dir: m.dir, title: m.title, store: store)
+        } else if let url = m.transcript {
+            try? MeetingTitle.retitle(transcript: url, heading: heading)
+        }
+    }
+
+    private func generateTitle(_ m: MeetingInfo) {
+        guard !titling.contains(m.id), !store.transcribingMeeting else { return }
+        llmErrors[m.id] = nil
+        guard let apiKey = Store.openRouterAPIKey() else {
+            llmErrors[m.id] = ("Add an OpenRouter API key in Settings to generate titles.", true)
+            return
+        }
+        let transcript = OpenRouter.transcriptText(in: m.dir, replacements: store.replacements)
+        guard !transcript.isEmpty else {
+            llmErrors[m.id] = ("This meeting has no transcript text yet.", false)
+            return
+        }
+        if selection == m.id { renaming = false; renameError = nil }
+        titling.insert(m.id)
+        let model = OpenRouter.model
+        Task { @MainActor in
+            defer { titling.remove(m.id) }
+            do {
+                let title = try await OpenRouter.generateTitle(transcript: transcript, apiKey: apiKey, model: model)
+                guard FileManager.default.fileExists(atPath: m.dir.path) else { return }
+                try MeetingTitle.write(title, to: m.dir)
+                updateTranscriptHeading(for: m, heading: title)
+                edits += 1
+                store.refreshMeetings()
+                actions.syncNow()
+            } catch {
+                llmErrors[m.id] = (error.localizedDescription, false)
+            }
+        }
+    }
+
+    private func generateSummary(_ m: MeetingInfo) {
+        guard !summarizing.contains(m.id), !store.transcribingMeeting else { return }
+        llmErrors[m.id] = nil
+        guard let apiKey = Store.openRouterAPIKey() else {
+            llmErrors[m.id] = ("Add an OpenRouter API key in Settings to generate summaries.", true)
+            return
+        }
+        let transcript = OpenRouter.transcriptText(in: m.dir, replacements: store.replacements)
+        guard !transcript.isEmpty else {
+            llmErrors[m.id] = ("This meeting has no transcript text yet.", false)
+            return
+        }
+        summarizing.insert(m.id)
+        let model = OpenRouter.model
+        let existingTitle = MeetingTitle.read(m.dir)
+        Task { @MainActor in
+            defer { summarizing.remove(m.id) }
+            do {
+                let summary = try await OpenRouter.generateSummary(transcript: transcript, existingTitle: existingTitle, apiKey: apiKey, model: model)
+                guard FileManager.default.fileExists(atPath: m.dir.path) else { return }
+                try MeetingSummary.write(summary, to: m.dir)
+                if selection == m.id { summaryCollapsed = false }
+                edits += 1
+                store.refreshMeetings()
+                actions.publishSummary(m, summary)
+            } catch {
+                llmErrors[m.id] = (error.localizedDescription, false)
+            }
+        }
     }
 
     private var empty: some View {
@@ -692,8 +793,12 @@ private struct MeetingsPane: View {
     }
 
     private func detail(_ m: MeetingInfo) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
+        let _ = edits
+        let isTitling = titling.contains(m.id)
+        let isSummarizing = summarizing.contains(m.id)
+        let summary = m.summary
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
                 if renaming {
                     VStack(alignment: .leading, spacing: 2) {
                         TextField("Meeting title", text: $draft)
@@ -714,11 +819,6 @@ private struct MeetingsPane: View {
                     }
                 }
                 Spacer()
-                Button { startRename() } label: { HStack(spacing: 4) { Text("Rename"); KeyChip("⌘R") } }
-                    .keyboardShortcut("r", modifiers: .command)
-                Button(m.transcript == nil ? "Transcribe" : "Re-transcribe") { actions.retranscribe(m) }
-                    // Audio is retired 90 days after the meeting; the transcript stays.
-                    .disabled(store.transcribingMeeting || !FileManager.default.fileExists(atPath: m.dir.appendingPathComponent("mic.m4a").path))
                 let screen = m.dir.appendingPathComponent(Meeting.videoFile)
                 if FileManager.default.fileExists(atPath: screen.path) {
                     Button { NSWorkspace.shared.open(screen) } label: { Image(systemName: "play.rectangle") }
@@ -734,11 +834,53 @@ private struct MeetingsPane: View {
                 } label: { Image(systemName: "trash") }
                     .help("Move to Trash")
             }
+            FlowLayout(spacing: 6) {
+                Button { startRename() } label: { HStack(spacing: 4) { Text("Rename"); KeyChip("⌘R") } }
+                    .keyboardShortcut("r", modifiers: .command)
+                Button { generateTitle(m) } label: {
+                    HStack(spacing: 5) {
+                        if isTitling {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "sparkles")
+                        }
+                        Text(isTitling ? "Titling..." : "Auto-title")
+                    }
+                }
+                .disabled(m.transcript == nil || store.transcribingMeeting || isTitling)
+                .help("Auto-generate a title from the transcript with OpenRouter")
+                Button { generateSummary(m) } label: {
+                    HStack(spacing: 5) {
+                        if isSummarizing {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "text.alignleft")
+                        }
+                        Text(isSummarizing ? "Summarizing..." : summary == nil ? "Summarize" : "Re-summarize")
+                    }
+                }
+                .disabled(m.transcript == nil || store.transcribingMeeting || isSummarizing)
+                .help("Generate a summary from the transcript with OpenRouter")
+                Button(m.transcript == nil ? "Transcribe" : "Re-transcribe") { actions.retranscribe(m) }
+                    // Audio is retired 90 days after the meeting; the transcript stays.
+                    .disabled(store.transcribingMeeting || !FileManager.default.fileExists(atPath: m.dir.appendingPathComponent("mic.m4a").path))
+            }
+            if let err = llmErrors[m.id] {
+                HStack(spacing: 8) {
+                    Text(err.message).zfont(11).foregroundStyle(Theme.red).fixedSize(horizontal: false, vertical: true)
+                    if err.missingKey {
+                        Button("Open Settings") { openSettings() }.zfont(11)
+                    }
+                    Spacer()
+                    Button { llmErrors[m.id] = nil } label: { Image(systemName: "xmark").zfont(9, .bold) }
+                        .buttonStyle(.plain).foregroundStyle(Theme.overlay2).help("Dismiss")
+                }
+            }
             tagEditor(m)
             attachmentsSection(m)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if let summary = m.summary { summarySection(summary) }
+                    if let summary { summarySection(summary) }
                     let segments = self.segments(m)
                     let speakers = segments.map(\.speaker).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
                     if segments.isEmpty {
@@ -1400,6 +1542,9 @@ private struct SettingsPane: View {
     @State private var syncError: String?
     @State private var key = ""
     @State private var keyStatus = Store.apiKey() == nil ? "No key saved" : "Key saved"
+    @State private var openRouterKey = ""
+    @State private var openRouterKeyStatus = Store.openRouterAPIKey() == nil ? "No key saved" : "Key saved"
+    @AppStorage(OpenRouter.modelKey) private var openRouterModel = ""
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
     @State private var refresh = 0
@@ -1432,6 +1577,23 @@ private struct SettingsPane: View {
                         Button("Save", action: saveKey).disabled(key.isEmpty)
                     }
                     Text("\(keyStatus). Stored in ~/.config/screamr/api_key, readable only by you.").zfont(11).foregroundStyle(Theme.subtext0)
+                }
+                group("OpenRouter") {
+                    HStack {
+                        SecureField("", text: $openRouterKey, prompt: placeholder("Paste an OpenRouter API key")).textFieldStyle(.plain)
+                            .padding(8).background(Theme.surface0, in: RoundedRectangle(cornerRadius: 6))
+                            .onSubmit(saveOpenRouterKey)
+                        Button("Save", action: saveOpenRouterKey).disabled(openRouterKey.isEmpty)
+                    }
+                    Text("\(openRouterKeyStatus). Stored in ~/.config/screamr/openrouter_api_key (or OPENROUTER_API_KEY), readable only by you.")
+                        .zfont(11).foregroundStyle(Theme.subtext0)
+                    HStack {
+                        Text("Model").foregroundStyle(Theme.subtext0)
+                        TextField("", text: $openRouterModel, prompt: placeholder(OpenRouter.defaultModel)).textFieldStyle(.plain)
+                            .padding(8).background(Theme.surface0, in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    Text("Used to auto-generate meeting titles and summaries. Leave empty for \(OpenRouter.defaultModel).")
+                        .zfont(11).foregroundStyle(Theme.subtext0)
                 }
                 group("Permissions") {
                     let _ = refresh
@@ -1550,6 +1712,12 @@ private struct SettingsPane: View {
     private func saveKey() {
         guard !key.isEmpty else { return }
         do { try Store.saveAPIKey(key); key = ""; keyStatus = "Key saved" } catch { keyStatus = "Could not save: \(error.localizedDescription)" }
+    }
+
+    private func saveOpenRouterKey() {
+        guard !openRouterKey.isEmpty else { return }
+        do { try Store.saveOpenRouterAPIKey(openRouterKey); openRouterKey = ""; openRouterKeyStatus = "Key saved" }
+        catch { openRouterKeyStatus = "Could not save: \(error.localizedDescription)" }
     }
 }
 

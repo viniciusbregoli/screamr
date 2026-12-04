@@ -71,6 +71,25 @@ actor SyncEngine {
         save(state)
     }
 
+    static func summaryURL(for meetingID: String, config: Config) -> URL {
+        config.url
+            .appendingPathComponent("meetings")
+            .appendingPathComponent(meetingID)
+            .appendingPathComponent("summary")
+    }
+
+    /// Publishes a meeting summary through the server's summary endpoint (`PUT /meetings/<id>/summary`)
+    /// so it becomes the server's authoritative `summary.json` and reaches other devices.
+    /// Returns `false` if the meeting isn't on the server yet (404), so the caller can sync first and retry.
+    func publishSummary(_ data: Data, for meetingID: String, config: Config) async throws -> Bool {
+        var req = request(config, "PUT", Self.summaryURL(for: meetingID, config: config))
+        req.httpBody = data
+        let (body, resp) = try await URLSession.shared.data(for: req)
+        if (resp as? HTTPURLResponse)?.statusCode == 404 { return false }
+        try check(resp, body)
+        return true
+    }
+
     /// Pulls, merges and pushes every meeting except `skip` (still recording or transcribing).
     /// Returns each meeting folder that received files, with the names of those files.
     func run(_ config: Config, skip: Set<String> = []) async throws -> [(dir: URL, files: [String])] {

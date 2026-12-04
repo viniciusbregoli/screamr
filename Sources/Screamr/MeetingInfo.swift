@@ -49,15 +49,27 @@ enum MeetingTags {
     }
 }
 
-/// The summary pdi-lab generates for a meeting, in the folder's `summary.json`. Only the sync server writes it
-/// (PUT /meetings/<id>/summary); devices download it and never edit or upload it.
+/// A meeting's summary, stored in the folder's `summary.json`. Published to the sync server through
+/// `PUT /meetings/<id>/summary` (by pdi-lab or the Mac app); normal sync downloads it and never overwrites the server's copy.
 struct MeetingSummary: Codable, Equatable {
     static let file = "summary.json"
+    static let maxBytes = 64 * 1024
 
     struct Step: Codable, Equatable {
         var who: String?
         var what: String
         var deadline: String?
+
+        enum CodingKeys: String, CodingKey {
+            case who, what, deadline
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(who, forKey: .who)
+            try container.encode(what, forKey: .what)
+            try container.encode(deadline, forKey: .deadline)
+        }
     }
 
     var version: Int
@@ -74,6 +86,32 @@ struct MeetingSummary: Codable, Equatable {
         case nextSteps = "next_steps"
         case openQuestions = "open_questions"
         case generatedAt = "generated_at"
+    }
+
+    /// Explicitly encodes `null` for `title` (and step optionals) to satisfy the sync server's summary contract.
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(version, forKey: .version)
+        try container.encode(title, forKey: .title)
+        try container.encode(about, forKey: .about)
+        try container.encode(decisions, forKey: .decisions)
+        try container.encode(nextSteps, forKey: .nextSteps)
+        try container.encode(openQuestions, forKey: .openQuestions)
+        try container.encode(model, forKey: .model)
+        try container.encode(generatedAt, forKey: .generatedAt)
+    }
+
+    /// Encoded JSON formatted like the sync server's stored blob.
+    func encoded() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
+        var data = try encoder.encode(self)
+        data.append(0x0A)
+        return data
+    }
+
+    static func write(_ summary: MeetingSummary, to dir: URL) throws {
+        try summary.encoded().write(to: dir.appendingPathComponent(file), options: .atomic)
     }
 
     /// When it was generated, if `generatedAt` is ISO 8601 (with or without fractional seconds).
