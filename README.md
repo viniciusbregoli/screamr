@@ -80,6 +80,43 @@ Deploying, as on munchkin: copy `server/server.mjs` to `~/services/screamr-sync/
 
 Backups: the data folder sits under `~/services`, which the nightly restic job already sends to B2. Restore `data/snapshot/sync.db` (a consistent copy refreshed hourly) as `data/sync.db`, plus `data/blobs/`. Devices notice the server is behind them and push back anything newer than the backup.
 
+## MCP Server
+
+`screamr-mcp` is a local stdio MCP server that reads screamr's on-disk data (`~/Library/Application Support/Screamr`) so coding agents on this Mac can query meetings, transcripts, summaries, people, dictation history, dictionary entries and snippets. `./build.sh install` bundles it at `~/Applications/Screamr.app/Contents/MacOS/screamr-mcp` alongside the app (or build it standalone with `swift build -c release --product screamr-mcp`).
+
+Read-only tools (enabled by default):
+
+- `list_meetings`: list meetings newest first (date, title, speakers, tags, summary/video availability), filtered by `tag`, `speaker`, `from`/`to` date, or `query`.
+- `get_meeting`: fetch one meeting by `id` with its transcript (speaker names and timestamps, structured segments and/or markdown), `summary`, `tags`, and `meta`.
+- `search_transcripts`: search across transcripts with surrounding context lines, filtered by `tag`, `speaker`, or date range.
+- `list_people`: list recognized people with display name, meeting counts, meeting IDs, last seen date, and sample quote (voice embeddings are omitted).
+- `list_dictations`: list or search Fn dictation history by `query`, target `app`, or date range.
+- `get_dictionary_and_snippets`: read custom dictionary terms/replacements and spoken text-expansion snippets.
+
+Write tools are disabled by default. Pass `--allow-writes` to also expose `update_meeting_tags` and `rename_meeting`, which write through `MeetingTags.write` and `MeetingTitle.write` + `MeetingTitle.retitle` so changes stay consistent with the app and iOS sync. Use `--data-dir <path>` (or `SCREAMR_DATA_DIR`) to point at another data directory.
+
+### Register with Claude Code
+
+```sh
+claude mcp add --scope user screamr -- ~/Applications/Screamr.app/Contents/MacOS/screamr-mcp
+```
+
+Pass `--allow-writes` after the binary path if you want agents to tag or rename meetings.
+
+### Register with Codex
+
+```sh
+codex mcp add screamr -- ~/Applications/Screamr.app/Contents/MacOS/screamr-mcp
+```
+
+Or add it directly to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.screamr]
+command = "/Users/<you>/Applications/Screamr.app/Contents/MacOS/screamr-mcp"
+# args = ["--allow-writes"]
+```
+
 ## Test
 
 ```sh
