@@ -278,14 +278,14 @@ private func callTool(_ server: MCPServer, name: String, arguments: [String: JSO
     )
 
     let server = MCPServer(data: fixture.data)
-    let full = try callTool(server, name: "get_meeting", arguments: ["id": "2026-12-03 09.28.34", "format": "both"])
+    let full = try callTool(server, name: "get_meeting", arguments: ["id": "2026-12-03 09.28.34", "format": "segments"])
     #expect(!full.isError)
     let body = try #require(full.payload)
     #expect(body["title"] == .string("Architecture Review"))
     #expect(body["tags"] == .array([.string("review")]))
     #expect(body["meta"]?.objectValue?["source"] == .string("mac"))
     #expect(body["summary"]?.objectValue?["decisions"] == .array([.string("Use stdio")]))
-    #expect(body["transcript_markdown"]?.stringValue?.contains("screamr works.") == true)
+    #expect(body["transcript"] == nil)
 
     let segments = try #require(body["segments"]?.arrayValue)
     #expect(segments.count == 2)
@@ -304,6 +304,20 @@ private func callTool(_ server: MCPServer, name: String, arguments: [String: JSO
     ])
     #expect(sliced.payload?["total_segments"] == .int(2))
     #expect(sliced.payload?["returned_segments"] == .int(1))
+    #expect(sliced.payload?["transcript"] == .string("[00:00:05] Ana: Sounds great."))
+    #expect(sliced.payload?["segments"] == nil)
+    #expect(sliced.payload?["truncated"] == nil)
+
+    // A transcript over the budget stops at a segment boundary and says where to resume.
+    let firstPage = try callTool(server, name: "get_meeting", arguments: ["id": "2026-12-03 09.28.34", "max_chars": 30])
+    #expect(firstPage.payload?["transcript"] == .string("[00:00:00] You: screamr works."))
+    #expect(firstPage.payload?["truncated"] == .bool(true))
+    let resume = try #require(firstPage.payload?["next_from_second"]?.doubleValue)
+    let secondPage = try callTool(server, name: "get_meeting", arguments: [
+        "id": "2026-12-03 09.28.34", "max_chars": 30, "from_second": .double(resume),
+    ])
+    #expect(secondPage.payload?["transcript"] == .string("[00:00:05] Ana: Sounds great."))
+    #expect(secondPage.payload?["truncated"] == nil)
 
     // Summary/metadata only mode omits segments.
     let noTranscript = try callTool(server, name: "get_meeting", arguments: [
@@ -324,7 +338,7 @@ private func callTool(_ server: MCPServer, name: String, arguments: [String: JSO
     )
 
     let server = MCPServer(data: fixture.data)
-    let legacy = try callTool(server, name: "get_meeting", arguments: ["id": "2026-10-10 11.00"])
+    let legacy = try callTool(server, name: "get_meeting", arguments: ["id": "2026-10-10 11.00", "format": "segments"])
     #expect(!legacy.isError)
     #expect(legacy.payload?["speakers"] == .array([.string("Speaker 1"), .string("You")]))
     let segments = try #require(legacy.payload?["segments"]?.arrayValue)
