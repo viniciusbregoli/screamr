@@ -49,6 +49,25 @@ import Testing
     #expect(MeetingSummary.decode(Data(noFraction.utf8))?.generatedDate == summary.generatedDate)
 }
 
+@Test func aSummaryCopiesAsTextWithOnlyItsNonEmptySections() {
+    let summary = MeetingSummary(
+        version: 1, title: nil, about: ["Status do PDI", "Daily"], decisions: [],
+        nextSteps: [.init(who: "Marina", what: "Revisar o rubric", deadline: "2026-12-10"), .init(who: nil, what: "Marcar 1:1", deadline: "")],
+        openQuestions: ["Quem apresenta?"], model: "m", generatedAt: "x")
+    #expect(summary.copyText == """
+    About
+    - Status do PDI
+    - Daily
+
+    Next steps
+    - Marina: Revisar o rubric (until 2026-12-10)
+    - Marcar 1:1
+
+    Open questions
+    - Quem apresenta?
+    """)
+}
+
 @Test func anUnknownOrBrokenSummaryIsIgnored() {
     #expect(MeetingSummary.decode(Data(#"{"version": 2, "about": [], "decisions": [], "next_steps": [], "open_questions": [], "model": "m", "generated_at": "x"}"#.utf8)) == nil)
     #expect(MeetingSummary.decode(Data(#"{"version": 1}"#.utf8)) == nil)
