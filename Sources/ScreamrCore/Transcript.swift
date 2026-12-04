@@ -223,7 +223,8 @@ public enum Transcript {
                   let sRange = Range(match.range(at: 3), in: line),
                   let speakerRange = Range(match.range(at: 4), in: line),
                   let textRange = Range(match.range(at: 5), in: line),
-                  let h = Int(line[hRange]), let m = Int(line[mRange]), let s = Int(line[sRange]) else { continue }
+                  // A bound on hours keeps a corrupt timestamp from overflowing here or in formatTimestamp.
+                  let h = Int(line[hRange]), h < 100_000, let m = Int(line[mRange]), let s = Int(line[sRange]) else { continue }
             let start = Double(h * 3600 + m * 60 + s)
             out.append(Segment(speakerID: "", speaker: String(line[speakerRange]), start: start, end: start, text: String(line[textRange])))
         }

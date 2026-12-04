@@ -208,22 +208,25 @@ public struct ScreamrData {
     public func transcriptSegments(for meeting: MeetingInfo, applyReplacements: Bool = true) -> [Transcript.Segment] {
         let mic = loadWords(meeting.dir, "mic")
         let system = loadWords(meeting.dir, "system")
+        let segments: [Transcript.Segment]
         if !mic.isEmpty || !system.isEmpty {
             let saved = try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: meeting.dir.appendingPathComponent("names.json")))
             let labels = saved ?? Transcript.labels(mic: mic, system: system)
-            let segments = Transcript.tidied(Transcript.merged(mic: mic, system: system, labels: labels),
-                                             me: Transcript.mySpans(in: meeting.dir))
-            guard applyReplacements else { return segments }
-            let rules = replacements()
-            guard !rules.isEmpty else { return segments }
-            return segments.map { s in
-                var s = s
-                s.text = TextRules.apply(s.text, replacements: rules)
-                return s
-            }
+            segments = Transcript.tidied(Transcript.merged(mic: mic, system: system, labels: labels),
+                                         me: Transcript.mySpans(in: meeting.dir))
+        } else if let md = transcriptMarkdown(for: meeting) {
+            segments = Transcript.parseMarkdown(md)
+        } else {
+            return []
         }
-        guard let md = transcriptMarkdown(for: meeting) else { return [] }
-        return Transcript.parseMarkdown(md)
+        guard applyReplacements else { return segments }
+        let rules = replacements()
+        guard !rules.isEmpty else { return segments }
+        return segments.map { s in
+            var s = s
+            s.text = TextRules.apply(s.text, replacements: rules)
+            return s
+        }
     }
 
     public func transcriptMarkdown(for meeting: MeetingInfo) -> String? {
