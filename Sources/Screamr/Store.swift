@@ -114,10 +114,25 @@ final class Store: ObservableObject {
     }
 
     func refreshMeetings() {
-        let dirs = (try? FileManager.default.contentsOfDirectory(at: dir.appendingPathComponent("Meetings"), includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        let meetingsDir = dir.appendingPathComponent("Meetings")
+        let dirs: [URL]
+        if FileManager.default.fileExists(atPath: meetingsDir.path) {
+            guard let contents = try? FileManager.default.contentsOfDirectory(at: meetingsDir, includingPropertiesForKeys: [.isDirectoryKey]) else { return }
+            dirs = contents
+        } else {
+            dirs = []
+        }
         meetings = dirs.filter { $0.hasDirectoryPath }
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
             .map { MeetingInfo(dir: $0, title: "Meeting \($0.lastPathComponent)", tags: MeetingTags.read($0)) }
+        prunePeople()
+    }
+
+    /// Removes deleted meetings from people's counts and forgets unnamed people with no meetings left.
+    func prunePeople() {
+        let existing = Set(meetings.map(\.dir.lastPathComponent))
+        let pruned = PeopleMatcher.prune(people, keeping: existing)
+        if pruned != people { people = pruned }
     }
 
     /// Tags across all meetings, most used first.

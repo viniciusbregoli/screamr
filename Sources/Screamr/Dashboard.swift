@@ -928,7 +928,7 @@ private struct MeetingsPane: View {
         return Menu {
             Section("This line") {
                 ForEach(people) { p in Button(label(p)) { fix(m) { try Meeting.assign(dir: m.dir, title: m.title, line: s.lineKey, to: p.id, store: store) } } }
-                Button("New person") { let id = newPerson(); fix(m) { try Meeting.assign(dir: m.dir, title: m.title, line: s.lineKey, to: id, store: store) } }
+                Button("New person") { let id = newPerson(in: m); fix(m) { try Meeting.assign(dir: m.dir, title: m.title, line: s.lineKey, to: id, store: store) } }
                 if lineFixed {
                     Button("Back to automatic") { fix(m) { try Meeting.assign(dir: m.dir, title: m.title, line: s.lineKey, to: nil, store: store) } }
                 }
@@ -938,8 +938,10 @@ private struct MeetingsPane: View {
                     Button(label(p)) { fixAsync(m) { try await Meeting.assign(dir: m.dir, title: m.title, speaker: "\(s.channel):\(s.speakerID)", to: p.id, store: store) } }
                 }
                 Button("New person") {
-                    let id = newPerson()
-                    fixAsync(m) { try await Meeting.assign(dir: m.dir, title: m.title, speaker: "\(s.channel):\(s.speakerID)", to: id, store: store) }
+                    fixAsync(m) {
+                        let id = newPerson(in: m)
+                        try await Meeting.assign(dir: m.dir, title: m.title, speaker: "\(s.channel):\(s.speakerID)", to: id, store: store)
+                    }
                 }
             }
         } label: {
@@ -955,8 +957,8 @@ private struct MeetingsPane: View {
 
     private func label(_ p: Person) -> String { p.id == store.me?.id && p.displayName != "You" ? "\(p.displayName) (you)" : p.displayName }
 
-    private func newPerson() -> UUID {
-        let person = Person(number: (store.people.map(\.number).max() ?? 0) + 1, voice: [], samples: 0)
+    private func newPerson(in m: MeetingInfo) -> UUID {
+        let person = Person(number: (store.people.map(\.number).max() ?? 0) + 1, voice: [], samples: 0, meetings: [m.dir.lastPathComponent])
         store.people.append(person)
         return person.id
     }
@@ -1048,6 +1050,7 @@ private struct PeoplePane: View {
             }
         }
         .panePadding()
+        .onAppear { store.refreshMeetings() }
     }
 
     private func rename(_ id: UUID, to name: String) {

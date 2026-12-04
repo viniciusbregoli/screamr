@@ -143,6 +143,19 @@ final class Meeting {
         try JSONEncoder().encode(ids).write(to: dir.appendingPathComponent(file), options: .atomic)
     }
 
+    /// Drops `meeting` from `id` when no speaker or line in the meeting points to them anymore,
+    /// forgetting unnamed people who no longer appear anywhere.
+    @MainActor
+    private static func dropIfAbsent(_ id: UUID, from meeting: String, assigned: [String: UUID], lines: [String: UUID],
+                                     releasePrint: Bool = false, store: Store) {
+        guard let i = store.people.firstIndex(where: { $0.id == id }) else { return }
+        let stillHere = assigned.values.contains { store.person($0)?.id == id } || lines.values.contains { store.person($0)?.id == id }
+        guard !stillHere else { return }
+        if releasePrint { _ = PeopleMatcher.release(meeting: meeting, from: &store.people[i]) }
+        store.people[i].meetings.removeAll { $0 == meeting }
+        if store.people[i].isUnnamed && store.people[i].meetings.isEmpty { store.people.remove(at: i) }
+    }
+
     /// "Everywhere in this meeting": this speaker was someone else. Moves the meeting's voice sample too,
     /// so a wrong match stops pulling the old person's voice profile toward someone else.
     @MainActor
@@ -150,15 +163,14 @@ final class Meeting {
         var assigned = loadIDs(dir, "speakers.json")
         let meeting = dir.lastPathComponent
         let old = assigned[key].flatMap { store.person($0)?.id }
-        guard old != id, let target = store.person(id)?.id else { return }
+        guard let target = store.person(id)?.id, old != target else { return }
         assigned[key] = target
         try saveIDs(assigned, dir, "speakers.json")
 
         var print: [Float]?
         if let old, let i = store.people.firstIndex(where: { $0.id == old }) {
             print = PeopleMatcher.release(meeting: meeting, from: &store.people[i])
-            let stillHere = assigned.values.contains { store.person($0)?.id == old } || loadIDs(dir, "lines.json").values.contains { store.person($0)?.id == old }
-            if !stillHere { store.people[i].meetings.removeAll { $0 == meeting } }
+            dropIfAbsent(old, from: meeting, assigned: assigned, lines: loadIDs(dir, "lines.json"), store: store)
         }
         if print == nil {
             // Older profiles have no per-meeting sample: fingerprint this speaker again from the audio.
@@ -179,11 +191,17 @@ final class Meeting {
     @MainActor
     static func assign(dir: URL, title: String, line key: String, to id: UUID?, store: Store) throws {
         var lines = loadIDs(dir, "lines.json")
-        lines[key] = id.flatMap { store.person($0)?.id }
+        let meeting = dir.lastPathComponent
+        let old = lines[key].flatMap { store.person($0)?.id }
+        let target = id.flatMap { store.person($0)?.id }
+        lines[key] = target
         try saveIDs(lines, dir, "lines.json")
-        if let id, let j = store.people.firstIndex(where: { $0.id == store.person(id)?.id }),
-           !store.people[j].meetings.contains(dir.lastPathComponent) {
-            store.people[j].meetings.append(dir.lastPathComponent)
+        if let old, old != target {
+            dropIfAbsent(old, from: meeting, assigned: loadIDs(dir, "speakers.json"), lines: lines, store: store)
+        }
+        if let target, let j = store.people.firstIndex(where: { $0.id == target }),
+           !store.people[j].meetings.contains(meeting) {
+            store.people[j].meetings.append(meeting)
         }
         _ = try render(dir: dir, title: title, store: store)
     }
@@ -192,6 +210,8 @@ final class Meeting {
     /// Best effort: if the voice model can't load (first run offline), the transcript just keeps generic labels.
     @MainActor
     static func identifySpeakers(dir: URL, store: Store) async {
+        let meeting = dir.lastPathComponent
+        let previous = Set(loadIDs(dir, "speakers.json").values.compactMap { store.person($0)?.id })
         var assigned: [String: UUID] = [:]
         // A recorder's one channel holds everyone, so a lone voice on it says nothing about who the user is.
         let imported = Scribe.Meta.source(in: dir) == "import"
@@ -208,7 +228,6 @@ final class Meeting {
                 }
                 guard let voice else { continue } // too little speech to recognize reliably
                 let quote = excerpt(segments.filter { $0.speakerID == speaker }.max { $0.text.count < $1.text.count }?.text ?? "")
-                let meeting = dir.lastPathComponent
                 if let i = PeopleMatcher.match(voice, in: store.people) {
                     PeopleMatcher.absorb(voice, into: &store.people[i], meeting: meeting)
                     if !store.people[i].meetings.contains(meeting) { store.people[i].meetings.append(meeting) }
@@ -227,6 +246,10 @@ final class Meeting {
             }
         }
         try? JSONEncoder().encode(assigned).write(to: dir.appendingPathComponent("speakers.json"))
+        let lines = loadIDs(dir, "lines.json")
+        for old in previous {
+            dropIfAbsent(old, from: meeting, assigned: assigned, lines: lines, releasePrint: true, store: store)
+        }
     }
 
     /// Writes transcript.md from saved words, labeling recognized people by their current names.

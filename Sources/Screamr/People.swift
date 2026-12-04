@@ -21,6 +21,7 @@ struct Person: Codable, Identifiable, Hashable {
     var prints: [String: [Float]]?
 
     var displayName: String { name.isEmpty ? "Unknown \(number)" : name }
+    var isUnnamed: Bool { name.trimmingCharacters(in: .whitespaces).isEmpty && isMe != true }
 }
 
 enum PeopleMatcher {
@@ -70,6 +71,16 @@ enum PeopleMatcher {
         target.mergedIDs += [source.id] + source.mergedIDs
         if let prints = source.prints { target.prints = (target.prints ?? [:]).merging(prints) { mine, _ in mine } }
         if source.isMe == true { target.isMe = true }
+    }
+
+    /// Drops references to deleted meetings and forgets unnamed people who no longer appear in any meeting.
+    static func prune(_ people: [Person], keeping meetings: Set<String>) -> [Person] {
+        people.compactMap { person in
+            var p = person
+            p.meetings.removeAll { !meetings.contains($0) }
+            if p.isUnnamed && p.meetings.isEmpty { return nil }
+            return p
+        }
     }
 
     /// Time ranges per diarized speaker, merging words separated by short pauses.
