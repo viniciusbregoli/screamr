@@ -101,7 +101,8 @@ public struct ScreamrTools {
                             "enum": ["text", "segments"],
                             "description": "Transcript representation: 'text' (default, one '[HH:MM:SS] Speaker: words' line per segment) or structured 'segments' with start/end seconds.",
                         ],
-                        "max_chars": ["type": "integer", "description": "Approximate size budget for the returned transcript (default 50000). When a long meeting does not fit, the result has truncated=true and next_from_second to continue from."],
+                        "max_chars": ["type": "integer", "description": "Approximate size budget for the returned transcript (default 50000). When a long meeting does not fit, the result has truncated=true and next_offset to continue from."],
+                        "offset": ["type": "integer", "description": "Skip transcript segments before this index. Pass the next_offset of a truncated result to continue it with the same filters."],
                         "speaker": ["type": "string", "description": "Optional speaker filter (case-insensitive substring) for returned segments."],
                         "from_second": ["type": "number", "description": "Optional start offset in seconds to slice returned segments."],
                         "to_second": ["type": "number", "description": "Optional end offset in seconds to slice returned segments."],
@@ -324,17 +325,25 @@ public struct ScreamrTools {
             return .error("'from_second' cannot be greater than 'to_second'.")
         }
 
+        let offset = args["offset"]?.intValue ?? 0
+        guard offset >= 0 else {
+            return .error("'offset' cannot be negative.")
+        }
+
         let allSegments = data.transcriptSegments(for: meeting)
         let duration = allSegments.map(\.end).max()
 
         var outText: String?
         var outSegments: [TranscriptSegmentItem]?
         var outMarkdown: String?
-        var nextFromSecond: Double?
+        var nextOffset: Int?
+        var truncated = false
         var returnedSegments: Int?
 
         if includeTranscript {
-            let filtered = allSegments.filter { s in
+            // Continue by segment index: a time cursor can replay a long segment that overlaps the next one.
+            let filtered = allSegments.enumerated().filter { index, s in
+                if index < offset { return false }
                 if !speakerFilter.isEmpty, !s.speaker.localizedCaseInsensitiveContains(speakerFilter) { return false }
                 if let f = fromSecond, s.end < f { return false }
                 if let t = toSecond, s.start > t { return false }
@@ -345,10 +354,11 @@ public struct ScreamrTools {
             let wantsSegments = format == "segments"
             var kept: [Transcript.Segment] = []
             var used = 0
-            for segment in filtered {
+            for (index, segment) in filtered {
                 let size = Self.line(segment).count + (wantsSegments ? 80 : 0)
                 if !kept.isEmpty, used + size > maxChars {
-                    nextFromSecond = segment.start
+                    nextOffset = index
+                    truncated = true
                     break
                 }
                 kept.append(segment)
@@ -361,8 +371,10 @@ public struct ScreamrTools {
                 outText = kept.map(Self.line).joined(separator: "\n")
             }
             if allSegments.isEmpty, let md = data.transcriptMarkdown(for: meeting) {
-                // Keep raw markdown visible when a legacy transcript could not be parsed into segments.
-                outMarkdown = md
+                // Keep raw markdown visible when a legacy transcript could not be parsed into segments,
+                // within the same budget; it has no segments to continue from.
+                outMarkdown = String(md.prefix(maxChars))
+                truncated = md.count > maxChars
             }
         }
 
@@ -380,8 +392,8 @@ public struct ScreamrTools {
             summary: meeting.summary,
             total_segments: allSegments.count,
             returned_segments: returnedSegments,
-            truncated: nextFromSecond == nil ? nil : true,
-            next_from_second: nextFromSecond,
+            truncated: truncated ? true : nil,
+            next_offset: nextOffset,
             transcript: outText,
             segments: outSegments,
             transcript_markdown: outMarkdown
@@ -827,7 +839,7 @@ private struct MeetingDetailPayload: Encodable {
     let total_segments: Int
     let returned_segments: Int?
     let truncated: Bool?
-    let next_from_second: Double?
+    let next_offset: Int?
     let transcript: String?
     let segments: [TranscriptSegmentItem]?
     let transcript_markdown: String?
