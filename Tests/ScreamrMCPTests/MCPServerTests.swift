@@ -312,9 +312,9 @@ private func callTool(_ server: MCPServer, name: String, arguments: [String: JSO
     let firstPage = try callTool(server, name: "get_meeting", arguments: ["id": "2026-12-03 09.28.34", "max_chars": 30])
     #expect(firstPage.payload?["transcript"] == .string("[00:00:00] You: screamr works."))
     #expect(firstPage.payload?["truncated"] == .bool(true))
-    let resume = try #require(firstPage.payload?["next_from_second"]?.doubleValue)
+    let resume = try #require(firstPage.payload?["next_offset"]?.intValue)
     let secondPage = try callTool(server, name: "get_meeting", arguments: [
-        "id": "2026-12-03 09.28.34", "max_chars": 30, "from_second": .double(resume),
+        "id": "2026-12-03 09.28.34", "max_chars": 30, "offset": .int(resume),
     ])
     #expect(secondPage.payload?["transcript"] == .string("[00:00:05] Ana: Sounds great."))
     #expect(secondPage.payload?["truncated"] == nil)
@@ -335,6 +335,7 @@ private func callTool(_ server: MCPServer, name: String, arguments: [String: JSO
     try fixture.addMeeting(
         id: "2026-10-10 11.00",
         transcriptMD: "# Meeting 2026-10-10 11.00\n\n**[00:01:05] You:** Legacy line.\n\n**[00:01:10] Speaker 1:** Reply here.\n"
+            + "\n**[9223372036854775807:00:00] Ana:** Corrupt timestamp.\n"
     )
 
     let server = MCPServer(data: fixture.data)
@@ -351,6 +352,44 @@ private func callTool(_ server: MCPServer, name: String, arguments: [String: JSO
         let res = try callTool(server, name: "get_meeting", arguments: ["id": .string(bad)])
         #expect(res.isError)
     }
+}
+
+@Test func legacyTranscriptsGetReplacementsAndABudgetedFallback() throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    try fixture.writeJSON([DictionaryEntry(phrase: "Screamer", replacement: "screamr")], name: "dictionary.json")
+    try fixture.addMeeting(id: "2026-10-10 11.00", transcriptMD: "**[00:00:01] You:** Screamer works.\n")
+    try fixture.addMeeting(id: "2026-10-11 11.00", transcriptMD: "Notes without any timestamps, long enough to be cut.\n")
+
+    let server = MCPServer(data: fixture.data)
+    let replaced = try callTool(server, name: "get_meeting", arguments: ["id": "2026-10-10 11.00"])
+    #expect(replaced.payload?["transcript"] == .string("[00:00:01] You: screamr works."))
+
+    let prose = try callTool(server, name: "get_meeting", arguments: ["id": "2026-10-11 11.00", "max_chars": 9])
+    #expect(prose.payload?["transcript_markdown"] == .string("Notes wit"))
+    #expect(prose.payload?["truncated"] == .bool(true))
+}
+
+@Test func continuingPastAnOverlappingSegmentDoesNotReplayIt() throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    // A long mic line spans the system line that starts inside it, as two channels can.
+    try fixture.addMeeting(
+        id: "2026-12-04 10.00.00",
+        mic: [word("Long", start: 0, end: 7), word("line", start: 7.1, end: 10)],
+        system: [word("Inside.", start: 5, end: 6)],
+        names: ["mic:speaker_0": "You", "system:speaker_0": "Ana"]
+    )
+
+    let server = MCPServer(data: fixture.data)
+    let first = try callTool(server, name: "get_meeting", arguments: ["id": "2026-12-04 10.00.00", "format": "segments", "max_chars": 1])
+    let kept = try #require(first.payload?["segments"]?.arrayValue?.first?.objectValue)
+    #expect(kept["speaker"] == .string("You"))
+    #expect(kept["end"]?.doubleValue == 10)
+    let offset = try #require(first.payload?["next_offset"]?.intValue)
+    let second = try callTool(server, name: "get_meeting", arguments: ["id": "2026-12-04 10.00.00", "max_chars": 1, "offset": .int(offset)])
+    #expect(second.payload?["transcript"]?.stringValue?.contains("Ana: Inside.") == true)
+    #expect(second.payload?["transcript"]?.stringValue?.contains("You:") == false)
 }
 
 @Test func searchTranscriptsReturnsMatchesWithContextAndFilters() throws {
