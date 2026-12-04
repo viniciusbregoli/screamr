@@ -31,5 +31,6 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(name: "ScreamrTests", dependencies: ["Screamr", "ScreamrCore"]),
+        .testTarget(name: "ScreamrMCPTests", dependencies: ["ScreamrMCP", "ScreamrCore"]),
     ]
 )
