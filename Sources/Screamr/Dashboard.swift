@@ -764,10 +764,12 @@ private struct MeetingsPane: View {
         summarizing.insert(m.id)
         let model = OpenRouter.model
         let existingTitle = MeetingTitle.read(m.dir)
+        let attachments = MeetingAttachments.summaryContext(m.dir)
         Task { @MainActor in
             defer { summarizing.remove(m.id) }
             do {
-                let summary = try await OpenRouter.generateSummary(transcript: transcript, existingTitle: existingTitle, apiKey: apiKey, model: model)
+                let summary = try await OpenRouter.generateSummary(transcript: transcript, attachments: attachments,
+                                                                   existingTitle: existingTitle, apiKey: apiKey, model: model)
                 guard FileManager.default.fileExists(atPath: m.dir.path) else { return }
                 try MeetingSummary.write(summary, to: m.dir)
                 if selection == m.id { summaryCollapsed = false }
