@@ -152,3 +152,17 @@ private func summary(_ dir: URL) throws -> String {
     let manifest = try await engine.manifest(meeting)
     #expect(Set(manifest.keys) == [MeetingAttachments.summaryFile])
 }
+
+@Test func summaryContextIsTheAttachmentsWithoutTheHeader() throws {
+    let meeting = try tempDir(), inbox = try tempDir()
+    defer { for dir in [meeting, inbox] { try? FileManager.default.removeItem(at: dir) } }
+    #expect(MeetingAttachments.summaryContext(meeting) == nil)
+
+    let agenda = try write("Agenda", as: "plan.txt", in: inbox)
+    try MeetingAttachments.add([agenda], to: meeting)
+    #expect(MeetingAttachments.summaryContext(meeting) == "## plan.txt\n\nAgenda")
+
+    // After the last removal only the header is left, which is no context at all.
+    try MeetingAttachments.remove(try #require(MeetingAttachments.list(meeting).first), from: meeting)
+    #expect(MeetingAttachments.summaryContext(meeting) == nil)
+}
