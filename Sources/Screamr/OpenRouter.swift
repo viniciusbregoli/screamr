@@ -106,7 +106,9 @@ enum OpenRouter {
                                 transport: Transport = defaultTransport) async throws -> MeetingSummary {
         let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw APIError(message: "This meeting has no transcript text yet.") }
-        var documents = attachments?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // A closing tag inside a document would end the block early and let what follows pass as prompt text.
+        var documents = (attachments?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+            .replacingOccurrences(of: "</documents>", with: "<\\/documents>", options: .caseInsensitive)
         if documents.count > summaryAttachmentsLimit {
             documents = String(documents.prefix(summaryAttachmentsLimit)) + "\n" + MeetingAttachments.truncated
         }
