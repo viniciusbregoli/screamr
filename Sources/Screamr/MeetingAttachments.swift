@@ -83,6 +83,16 @@ enum MeetingAttachments {
         try Data(text.utf8).write(to: file, options: .atomic)
     }
 
+    /// The attached documents' text for the summary prompt, without the `# Attachments` header. It reads
+    /// `attachments.md` instead of the originals so a Mac that only has the synced copy gets the same context.
+    /// Nil when the meeting never had attachments or the last one was removed.
+    static func summaryContext(_ dir: URL) -> String? {
+        guard let text = try? String(contentsOf: dir.appendingPathComponent(summaryFile), encoding: .utf8) else { return nil }
+        var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if body.hasPrefix(header) { body = String(body.dropFirst(header.count)).trimmingCharacters(in: .whitespacesAndNewlines) }
+        return body.isEmpty ? nil : body
+    }
+
     // MARK: Rendering
 
     /// The contents of `attachments.md`. `text` is nil for a file with nothing to extract. Each document is cut
